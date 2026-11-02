@@ -4,6 +4,10 @@ Got an idea on how to improve Vizanti?
 
 Contrbutions are of course welcome, feel free to fork and submit PRs for any fixes or extra widgets you find useful.
 
+For the COE Marble fork, start with the [development guide](docs/DEVELOPMENT.md)
+and the [plugin reference](docs/PLUGINS.md). They describe the maintained
+architecture, endpoint conventions, and the currently shipped plugins.
+
 ## Overview
 
 Vizanti is split into the python based ROS-side server and the web browser client.

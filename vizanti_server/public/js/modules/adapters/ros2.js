@@ -1086,6 +1086,7 @@ export function createRos2Adapter({ ROSLIB: roslib, getClient, createTf }) {
 			const response = await serverApi.recordingStatus();
 			return {
 				active: response.active === true,
+				detached: response.detached === true,
 				message: typeof response.message === "string" ? response.message : "",
 			};
 		},
@@ -1093,12 +1094,19 @@ export function createRos2Adapter({ ROSLIB: roslib, getClient, createTf }) {
 		async setRecording(instance, configuration, request) {
 			if (!request || typeof request !== "object" || typeof request.start !== "boolean"
 				|| typeof request.path !== "string" || !Array.isArray(request.topics)
-				|| !request.topics.every((topic) => typeof topic === "string")) {
+				|| !request.topics.every((topic) => typeof topic === "string")
+				|| (request.detached !== undefined && typeof request.detached !== "boolean")
+				|| (request.heartbeat !== undefined && typeof request.heartbeat !== "boolean")
+				|| (request.split_duration_seconds !== undefined
+					&& (!Number.isSafeInteger(request.split_duration_seconds)
+						|| request.split_duration_seconds < 0))) {
 				throw new TypeError("ROS2 recording requires a start flag, path, and topic names.");
 			}
 			const response = await serverApi.setRecording(request);
 			return {
 				success: response.success === true,
+				active: response.active === true,
+				detached: response.detached === true,
 				message: typeof response.message === "string" ? response.message : "",
 			};
 		},

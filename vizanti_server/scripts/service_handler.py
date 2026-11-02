@@ -28,6 +28,8 @@ TERMINAL_ESCAPE_SEQUENCE = re.compile(
 )
 READLINE_CAPTURE_PREFIX = "\x1e__VIZANTI_READLINE__\x1d"
 SHELL_OUTPUT_BUFFER_CHARACTERS = 100000
+ATTACHED_RECORDING_TIMEOUT_SECONDS = 10
+RECORDING_OUTPUT_BUFFER_CHARACTERS = 4000
 
 
 class ShellSession:
@@ -383,7 +385,13 @@ class ServiceHandler:
         self._allow_shell_commands = allow_shell_commands
         self._shell_command_max_timeout_seconds = shell_command_max_timeout_seconds
         self._recording_process = None
+        self._recording_detached = False
         self._recording_lock = threading.Lock()
+        self._recording_timeout_timer = None
+        self._recording_timeout_generation = 0
+        self._recording_output = ""
+        self._recording_output_generation = 0
+        self._recording_last_message = "Bag recorder idle."
         self._parameter_lock = threading.Lock()
         self._shell_sessions = {}
         self._shell_sessions_lock = threading.Lock()
@@ -601,14 +609,99 @@ class ServiceHandler:
             if param_client is not None:
                 param_client.close()
 
+    def _cancel_recording_timeout_locked(self):
+        self._recording_timeout_generation += 1
+        if self._recording_timeout_timer is not None:
+            self._recording_timeout_timer.cancel()
+            self._recording_timeout_timer = None
+
+    def _refresh_recording_timeout_locked(self):
+        self._cancel_recording_timeout_locked()
+        if self._recording_process is None or self._recording_detached:
+            return
+
+        generation = self._recording_timeout_generation
+        self._recording_timeout_timer = threading.Timer(
+            ATTACHED_RECORDING_TIMEOUT_SECONDS,
+            self._expire_attached_recording,
+            args=(generation,),
+        )
+        self._recording_timeout_timer.daemon = True
+        self._recording_timeout_timer.start()
+
+    def _clear_exited_recording_locked(self):
+        if self._recording_process is not None and self._recording_process.poll() is not None:
+            exit_code = self._recording_process.returncode
+            self._recording_process = None
+            self._recording_detached = False
+            self._cancel_recording_timeout_locked()
+            self._recording_last_message = self._recording_exit_message(exit_code)
+
+    def _recording_exit_message(self, exit_code):
+        output = TERMINAL_ESCAPE_SEQUENCE.sub("", self._recording_output).strip()
+        if output:
+            return f"ros2 bag record exited ({exit_code}): {output[-2000:]}"
+        return f"ros2 bag record exited with code {exit_code}."
+
+    def _append_recording_output(self, process, generation, output):
+        with self._recording_lock:
+            if generation != self._recording_output_generation:
+                return
+            self._recording_output = (
+                self._recording_output + output
+            )[-RECORDING_OUTPUT_BUFFER_CHARACTERS:]
+            if process.poll() is not None:
+                self._recording_last_message = self._recording_exit_message(
+                    process.returncode)
+
+    def _read_recording_output(self, process, generation):
+        if process.stderr is None:
+            return
+        try:
+            for output in iter(process.stderr.readline, ""):
+                self._append_recording_output(process, generation, output)
+        finally:
+            process.stderr.close()
+
+    def _stop_recording_locked(self, message="Recording stopped."):
+        process = self._recording_process
+        self._recording_process = None
+        self._recording_detached = False
+        self._cancel_recording_timeout_locked()
+        self._recording_output_generation += 1
+        self._recording_last_message = message
+        if process is None:
+            return
+
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+    def _expire_attached_recording(self, generation):
+        with self._recording_lock:
+            if (
+                generation != self._recording_timeout_generation
+                or self._recording_process is None
+                or self._recording_detached
+            ):
+                return
+            self._stop_recording_locked(
+                "Recording stopped because the attached-mode heartbeat timed out.")
+
     def recording_status(self):
         with self._recording_lock:
-            if self._recording_process is not None and self._recording_process.poll() is not None:
-                self._recording_process = None
+            self._clear_exited_recording_locked()
             active = self._recording_process is not None
+            detached = self._recording_detached if active else False
+            process_id = self._recording_process.pid if active else 0
         return {
             "active": active,
-            "message": "Bag recording in progress..." if active else "Bag recorder idle.",
+            "detached": detached,
+            "pid": process_id,
+            "message": "Bag recording in progress..." if active else self._recording_last_message,
         }
 
     @staticmethod
@@ -626,42 +719,98 @@ class ServiceHandler:
             suffix += 1
         return str(candidate)
 
-    def set_recording(self, topics, start, path):
-        if not isinstance(start, bool) or not isinstance(topics, list) or not all(
-            isinstance(topic, str) and topic for topic in topics
-        ) or not isinstance(path, str):
+    def set_recording(
+        self,
+        topics,
+        start,
+        path,
+        detached=False,
+        heartbeat=False,
+        split_duration_seconds=0,
+    ):
+        if (
+            not isinstance(start, bool)
+            or not isinstance(topics, list)
+            or not all(isinstance(topic, str) and topic for topic in topics)
+            or not isinstance(path, str)
+            or not isinstance(detached, bool)
+            or not isinstance(heartbeat, bool)
+        ):
             raise ValueError("Recording requires a start flag, path, and topic names.")
+        if (
+            isinstance(split_duration_seconds, bool)
+            or not isinstance(split_duration_seconds, int)
+            or split_duration_seconds < 0
+        ):
+            raise ValueError("Split duration must be a non-negative whole number of seconds.")
 
         with self._recording_lock:
-            if self._recording_process is not None and self._recording_process.poll() is not None:
-                self._recording_process = None
+            self._clear_exited_recording_locked()
+            if heartbeat:
+                if start or topics or path:
+                    raise ValueError("A recording heartbeat cannot include start options.")
+                if self._recording_process is None:
+                    return {"success": False, "active": False, "message": "No active recording found."}
+                if not self._recording_detached:
+                    self._refresh_recording_timeout_locked()
+                return {
+                    "success": True,
+                    "active": True,
+                    "detached": self._recording_detached,
+                    "message": "Bag recording in progress...",
+                }
+
             if start:
                 if self._recording_process is not None:
                     return {
                         "success": False,
+                        "active": True,
+                        "detached": self._recording_detached,
                         "message": "Already recording, please stop the current recording first.",
                     }
                 if not path:
                     raise ValueError("Recording requires an output path.")
                 recording_path = self._recording_output_path(path)
+                command = ["ros2", "bag", "record", "-o", recording_path]
+                if split_duration_seconds > 0:
+                    command.extend(["--max-bag-duration", str(split_duration_seconds)])
+                command.extend(["--topics", *topics])
                 try:
                     self._recording_process = subprocess.Popen(
-                        ["ros2", "bag", "record", "-o", recording_path, *topics],
+                        command,
                         stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         start_new_session=True,
                     )
                 except OSError as error:
-                    return {"success": False, "message": str(error)}
-                return {"success": True, "message": f"Recording started: {recording_path}"}
+                    return {"success": False, "active": False, "message": str(error)}
+                self._recording_output_generation += 1
+                self._recording_output = ""
+                split_message = (
+                    f"; splitting every {split_duration_seconds} seconds"
+                    if split_duration_seconds > 0 else ""
+                )
+                self._recording_last_message = (
+                    f"Recording started: {recording_path}{split_message}")
+                output_reader = threading.Thread(
+                    target=self._read_recording_output,
+                    args=(self._recording_process, self._recording_output_generation),
+                    daemon=True,
+                )
+                output_reader.start()
+                self._recording_detached = detached
+                self._refresh_recording_timeout_locked()
+                return {
+                    "success": True,
+                    "active": True,
+                    "detached": detached,
+                    "message": self._recording_last_message,
+                }
 
             if self._recording_process is None:
-                return {"success": False, "message": "No active recording found."}
-            self._recording_process.terminate()
-            try:
-                self._recording_process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(self._recording_process.pid, signal.SIGKILL)
-                self._recording_process.wait()
-            self._recording_process = None
-            return {"success": True, "message": "Recording stopped."}
+                return {"success": False, "active": False, "message": "No active recording found."}
+            self._stop_recording_locked()
+            return {"success": True, "active": False, "detached": False, "message": "Recording stopped."}

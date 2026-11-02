@@ -7,8 +7,20 @@
 
 		<hr class="dark_hr"/>
 
-		<label for="{uniqueID}_savepath">Save to path:</label>
+		<label for="{uniqueID}_savepath">Save to vehicle path:</label>
 		<input id="{uniqueID}_savepath" type="text" value="~/recording">
+
+		<div class="spacer"></div>
+
+		<label for="{uniqueID}_split_duration">Split every (seconds):</label>
+		<input id="{uniqueID}_split_duration" type="number" min="0" step="1" value="0">
+		<p class="comment">Use 0 for one continuous bag.</p>
+
+		<div class="spacer"></div>
+
+		<label for="{uniqueID}_detached">Detached recording:</label>
+		<input id="{uniqueID}_detached" type="checkbox">
+		<p class="comment">Detached recordings continue on the vehicle and can be reattached after reconnecting. Attached recordings stop cleanly after a 10 second connection timeout.</p>
 
 		<div class="spacer"></div>
 
@@ -22,6 +34,7 @@
 		<div class="spacer"></div>
 
 		<button id="{uniqueID}_toggle" style="background-color: rgb(38, 104, 31);">Start recording</button>
+		<p id="{uniqueID}_status" class="status">Recorder idle.</p>
 
 		<div class="spacer"></div>
 

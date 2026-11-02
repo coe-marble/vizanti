@@ -10,58 +10,106 @@ const savePathBox = document.getElementById("{uniqueID}_savepath");
 const selectAllButton = document.getElementById('{uniqueID}_selectall');
 const selectNoneButton = document.getElementById('{uniqueID}_selectnone');
 const startButton = document.getElementById('{uniqueID}_toggle');
+const detachedModeBox = document.getElementById('{uniqueID}_detached');
+const splitDurationBox = document.getElementById('{uniqueID}_split_duration');
+const statusText = document.getElementById('{uniqueID}_status');
 
 const icon = document.getElementById("{uniqueID}_icon").getElementsByTagName('img')[0];
 const adapterConfigurationContainer = document.getElementById("{uniqueID}_adapter_configuration");
 
 let path = "~/recording";
 let topic_list = new Set();
+let detached = false;
+let splitDurationSeconds = 0;
 let active = false;
 let adapterConfiguration = null;
 let adapterConfigurationEditor;
+let heartbeatTimer = null;
+
+const heartbeatPeriodMilliseconds = 2000;
+const statusPollPeriodMilliseconds = 5000;
 
 if(settings.hasOwnProperty("{uniqueID}")){
 	const loaded_data  = settings["{uniqueID}"];
 	path = typeof loaded_data.path === "string" ? loaded_data.path : path;
 	topic_list = new Set(Array.isArray(loaded_data.topic_list) ? loaded_data.topic_list : []);
+	detached = loaded_data.detached === true;
+	splitDurationSeconds = Number.isSafeInteger(loaded_data.split_duration_seconds)
+		&& loaded_data.split_duration_seconds >= 0 ? loaded_data.split_duration_seconds : 0;
 	adapterConfiguration = loaded_data.adapter_configuration || null;
 }else{
 	saveSettings();
 }
 
 savePathBox.value = path;
+detachedModeBox.checked = detached;
+splitDurationBox.value = splitDurationSeconds;
 
 function saveSettings(){
 	settings["{uniqueID}"] = {
 		path: path,
 		topic_list: Array.from(topic_list),
+		detached: detached,
+		split_duration_seconds: splitDurationSeconds,
 		adapter_configuration: adapterConfiguration,
 	}
 	settings.save();
 }
 
-async function getRecordingStatus() {
-	try {
-		const recording = await endpointService.recordingStatus(adapterConfiguration);
-		setState(recording.active);
-		return recording.active;
-	} catch (error) {
-		console.log(error);
-		setState(false);
-		return false;
+function setStatus(message) {
+	statusText.textContent = message;
+}
+
+function updateHeartbeat() {
+	if (heartbeatTimer !== null) {
+		window.clearInterval(heartbeatTimer);
+		heartbeatTimer = null;
+	}
+	if (active && !detached) {
+		heartbeatTimer = window.setInterval(() => {
+			void sendHeartbeat();
+		}, heartbeatPeriodMilliseconds);
 	}
 }
 
-async function setRecording(topics, start, path) {
-	return endpointService.setRecording(adapterConfiguration, {
-		topics,
-		start,
-		path: start ? path : "",
-	});
+async function sendHeartbeat() {
+	try {
+		const recording = await endpointService.setRecording(adapterConfiguration, {
+			topics: [],
+			start: false,
+			path: "",
+			heartbeat: true,
+		});
+		setState(recording.active, recording.detached);
+		if (!recording.active) {
+			setStatus(recording.message || "Recorder stopped.");
+		}
+	} catch (error) {
+		setStatus("Vehicle connection lost. Attached recording will stop on timeout.");
+	}
 }
 
-function setState(state){
-	if(state){
+async function getRecordingStatus() {
+	try {
+		const recording = await endpointService.recordingStatus(adapterConfiguration);
+		setState(recording.active, recording.detached);
+		setStatus(recording.message || (recording.active ? "Recording in progress." : "Recorder idle."));
+		return recording;
+	} catch (error) {
+		setStatus("Vehicle recorder is unavailable.");
+		return null;
+	}
+}
+
+function setState(state, recordingDetached = false){
+	const nextActive = state === true;
+	const nextDetached = nextActive ? recordingDetached === true : detached;
+	const heartbeatStateChanged = active !== nextActive || detached !== nextDetached;
+	active = nextActive;
+	detached = nextDetached;
+	detachedModeBox.checked = detached;
+
+	if(active){
 		startButton.style.backgroundColor = "#e14044ff";
 		startButton.style.color = "black";
 		startButton.innerText = "Stop recording";
@@ -73,30 +121,54 @@ function setState(state){
 		icon.src = "assets/rosbag.svg";
 	}
 
-	active = state;
+	detachedModeBox.disabled = active;
+	splitDurationBox.disabled = active;
+	if (heartbeatStateChanged) {
+		updateHeartbeat();
+	}
 }
 
 async function startRecording() {
-	if(await confirm("Are you sure you want to start recording?")){
-		const result = await setRecording(Array.from(topic_list), true, path);
-		setState(result.success);
-		alert(result.message)
+	if (topic_list.size === 0) {
+		setStatus("Select at least one topic before recording.");
+		return;
+	}
+	if (window.confirm("Are you sure you want to start recording?")) {
+		try {
+			const result = await endpointService.setRecording(adapterConfiguration, {
+				topics: Array.from(topic_list), start: true, path, detached,
+				split_duration_seconds: splitDurationSeconds,
+			});
+			setState(result.active, result.detached);
+			setStatus(result.message);
+			window.alert(result.message);
+			window.setTimeout(() => void getRecordingStatus(), 500);
+		} catch (error) {
+			setStatus(`Could not start recording: ${error.message}`);
+		}
 	}
 }
 
 async function stopRecording() {
-	if(await confirm("Are you sure you want to stop recording?")){
-		const result = await setRecording([], false, '');
-		setState(!result.success);
-		alert(result.message)
+	if (window.confirm("Are you sure you want to stop recording?")) {
+		try {
+			const result = await endpointService.setRecording(adapterConfiguration, {
+				topics: [], start: false, path: "",
+			});
+			setState(result.active, result.detached);
+			setStatus(result.message);
+			window.alert(result.message);
+		} catch (error) {
+			setStatus(`Could not stop recording: ${error.message}`);
+		}
 	}
 }
 
 startButton.addEventListener('click', async () => {
 	if(active){
-		stopRecording();
+		await stopRecording();
 	}else{
-		startRecording();
+		await startRecording();
 	}
 	saveSettings();
 });
@@ -117,6 +189,23 @@ selectNoneButton.addEventListener('click', async () => {
 
 savePathBox.addEventListener('input', async () => {
 	path = savePathBox.value;
+	saveSettings();
+});
+
+detachedModeBox.addEventListener('change', () => {
+	detached = detachedModeBox.checked;
+	saveSettings();
+});
+
+splitDurationBox.addEventListener('change', () => {
+	const duration = Number(splitDurationBox.value);
+	if (!Number.isSafeInteger(duration) || duration < 0) {
+		splitDurationSeconds = 0;
+		splitDurationBox.value = splitDurationSeconds;
+		setStatus("Split duration must be a non-negative whole number.");
+	} else {
+		splitDurationSeconds = duration;
+	}
 	saveSettings();
 });
 
@@ -158,7 +247,7 @@ async function updateTopics(){
 		topics.forEach(topic => {
 			const checkbox = document.createElement('input');
 			checkbox.type = 'checkbox';
-			checkbox.id = `${uniqueID}_${topic}`;
+			checkbox.id = "{uniqueID}_" + topic;
 			checkbox.checked = topic_list.has(topic);
 			checkbox.addEventListener('change', (event) => {
 				if(checkbox.checked){
@@ -220,5 +309,10 @@ adapterConfigurationEditor = createAdapterConfigurationEditor({
 	},
 });
 adapterConfigurationEditor.refresh();
+
+window.setInterval(() => {
+	void getRecordingStatus();
+}, statusPollPeriodMilliseconds);
+void getRecordingStatus();
 
 console.log("Rosbag Widget Loaded {uniqueID}")

@@ -336,7 +336,9 @@ def set_recording():
 		return api_error("Request body must be a JSON object.")
 	try:
 		return jsonify(service_handler.set_recording(
-			payload.get("topics"), payload.get("start"), payload.get("path")))
+			payload.get("topics"), payload.get("start"), payload.get("path"),
+			payload.get("detached", False), payload.get("heartbeat", False),
+			payload.get("split_duration_seconds", 0)))
 	except ValueError as error:
 		return api_error(str(error))
 

@@ -159,18 +159,24 @@ function finishCommand(result) {
 	setStatus(result.success ? `Exit ${result.exitCode}` : `Failed: ${result.exitCode}`);
 	setRunning(false);
 	outputPollTimer = null;
-	commandInput.focus();
+	if (!panel.hidden) {
+		commandInput.focus();
+	}
+}
+
+function applyOutputResult(result) {
+	if (Number.isInteger(result.outputCursor)) {
+		outputCursor = result.outputCursor;
+	}
+	if (typeof result.output === "string" && result.output !== "") {
+		appendOutput(result.output);
+	}
 }
 
 async function pollCommandOutput() {
 	try {
 		const result = await serverApi.readShellOutput({ sessionId, outputCursor });
-		if (Number.isInteger(result.outputCursor)) {
-			outputCursor = result.outputCursor;
-		}
-		if (typeof result.output === "string" && result.output !== "") {
-			appendOutput(result.output);
-		}
+		applyOutputResult(result);
 		if (!result.running) {
 			finishCommand(result);
 			return;
@@ -189,6 +195,27 @@ async function pollCommandOutput() {
 function startOutputPolling() {
 	if (outputPollTimer === null) {
 		pollCommandOutput();
+	}
+}
+
+async function restoreOutput() {
+	try {
+		const result = await serverApi.readShellOutput({ sessionId, outputCursor });
+		applyOutputResult(result);
+		if (result.running) {
+			setRunning(true);
+			setStatus("Running — Ctrl+C stops it.");
+			startOutputPolling();
+			return;
+		}
+
+		setRunning(false);
+		if (outputCursor > 0) {
+			setStatus(result.success ? `Exit ${result.exitCode}` : `Failed: ${result.exitCode}`);
+		}
+	} catch (error) {
+		appendOutput(`${String(error)}\n`);
+		setStatus("Could not restore shell output.");
 	}
 }
 
@@ -452,3 +479,5 @@ function cancelLongPress() {
 function refresh_icon_label() {
 	return shellName.value.trim() || "Shell";
 }
+
+void restoreOutput();

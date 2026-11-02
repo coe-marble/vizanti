@@ -4,7 +4,22 @@
 
 Vizanti is a web-based visualization and control tool developed for more convenient operation of outdoor robots running the Robot Operating System (ROS). The application attempts to replicate RViz's orthographic 2D view as closely as possible with a smartphone friendly interface. The second goal is to allow planning and executing movement and mission commands, i.e. goals and waypoints, with custom buttons and parameter reconfigure.
 
+> This is the standalone [COE Marble](https://github.com/coe-marble) fork of
+> Vizanti. It is developed and released independently from the upstream project.
+> See the [development guide](docs/DEVELOPMENT.md) and the
+> [plugin reference](docs/PLUGINS.md) for this fork's architecture and supported
+> features.
+
 <img src="vizanti_server/public/assets/icon/preview.jpg" alt=""/> 
+
+## Roadmap and contributions
+
+3D rendering is planned for the near future. The initial work will focus on a
+browser-native scene that complements Vizanti's existing 2D mission view;
+RViz2 feature parity is a longer-term effort. Open-source contributions are
+encouraged: feature proposals, documentation improvements, plugins, tests, and
+pull requests are all welcome. See the [development guide](docs/DEVELOPMENT.md)
+before starting work.
 
 ## Installation
 
@@ -51,7 +66,7 @@ The web app can be accessed at `http://<host_ip>:5000`. Client settings are auto
 
 If you're using a mobile device connected to a robot's hotspot that doesn't have internet access and can't load the page, turn off mobile data. This will prevent the browser from sending packets to the wrong gateway.
 
-####  Check [the wiki](https://moffkalast.github.io/vizanti_docs) for usage and configuration instructions, as well as feature and compatibility info.
+#### Check the [local development guide](docs/DEVELOPMENT.md) and [plugin reference](docs/PLUGINS.md) for this fork's architecture and configuration. The [upstream wiki](https://moffkalast.github.io/vizanti_docs) is useful historical reference, but does not define this fork's behavior.
 
 ## Recommended - RWS Backend
 
@@ -88,4 +103,4 @@ docker run --rm -it --net=host --name vizanti-ros2 -e ROS_DOMAIN_ID=$ROS_DOMAIN_
 
 ## Contributing
 
-Please see [Contributing.md](Contributing.md) for more information.
+Please see [Contributing.md](Contributing.md) and the [development guide](docs/DEVELOPMENT.md) for more information.
