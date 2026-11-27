@@ -1,0 +1,21 @@
+<div id="{uniqueID}_modal" class="modal_outer noselect">
+    <div class="modal_inner noselect">
+        <h3>Layout Inspector</h3>
+        <p id="{uniqueID}_status" class="status">Select layout topics.</p>
+        <div id="{uniqueID}_adapter_configuration"></div>
+        <hr class="dark_hr">
+        <label for="{uniqueID}_discovered">Discovered layout topics:</label>
+        <select id="{uniqueID}_discovered" multiple size="5" style="width:100%"></select>
+        <button id="{uniqueID}_refresh">Refresh topics</button>
+        <button id="{uniqueID}_add_topics">Add selected</button>
+        <div class="spacer"></div>
+        <label for="{uniqueID}_topics">Layout topics, one per line:</label>
+        <textarea id="{uniqueID}_topics" rows="5" style="width:100%;box-sizing:border-box" placeholder="/control_script/layout"></textarea>
+        <p class="comment">ControlLayout topics. NumericSample values come from sibling state and command topics.</p>
+        <label for="{uniqueID}_stale">Sample stale age (seconds):</label>
+        <input id="{uniqueID}_stale" type="number" min="0.1" step="0.1" value="2">
+        <button id="{uniqueID}_apply">Apply</button>
+        <hr class="dark_hr">
+        <button id="{uniqueID}_remove" class="delete_button" onclick="removeWidget('{uniqueID}')">Remove Widget</button>
+    </div>
+</div>

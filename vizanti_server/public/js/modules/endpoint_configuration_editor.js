@@ -11,10 +11,12 @@ export function createEndpointConfigurationEditor({
 	endpointType = ENDPOINT_TYPE.TOPIC,
 	configuration = null,
 	fixedAdapterConfiguration = null,
+	resolveEndpoints = true,
 	onChange = () => {},
 }) {
 	let value = configuration;
 	let fixedAdapter = fixedAdapterConfiguration;
+	let endpointRefreshSequence = 0;
 	const form = document.createElement("fieldset");
 	form.className = "endpoint-configuration";
 	const title = document.createElement("legend");
@@ -209,10 +211,10 @@ export function createEndpointConfigurationEditor({
 
 	async function applyManualEndpoint() {
 		const endpointId = manualEndpointInput.value.trim();
-		const created = endpointService.createManualEndpoint(
+		const created = resolveEndpoints ? endpointService.createManualEndpoint(
 			currentAdapterId(), currentAdapterValues(), endpointType, guiMessageType,
 			value.outputMessageId, endpointId, value.endpointValues || {},
-		);
+		) : null;
 		value = {
 			...value,
 			endpointMode: "manual",
@@ -224,11 +226,24 @@ export function createEndpointConfigurationEditor({
 	}
 
 	async function refreshEndpoints() {
+		const sequence = ++endpointRefreshSequence;
 		if (!hasEndpointControl()) {
 			return;
 		}
-		if (!allowsDiscovery()) {
+		if (!resolveEndpoints) {
+			// Keep plugin-owned fields editable while waiting for a Robot Model.
+			// Preserve saved choices without discovering or resolving an endpoint
+			// against the Manual adapter used only to describe the form.
+			const choices = value.endpointId ? [{ id: value.endpointId, label: value.endpointId }] : [];
+			renderOptions(endpoint, choices, value.endpointId, "Select a Robot Model first");
+			renderManualEndpointInput();
+			emitChange();
+			return;
+		}
+		// A manually entered address is usable without a discovery round trip.
+		if (!allowsDiscovery() || value.endpointMode === "manual") {
 			value = { ...value, endpointMode: "manual" };
+			renderOptions(endpoint, [], "", "(Disabled)");
 			renderManualEndpointInput();
 			await applyManualEndpoint();
 			return;
@@ -242,6 +257,7 @@ export function createEndpointConfigurationEditor({
 			outputMessageId: value.outputMessageId,
 			endpointValues: value.endpointValues || {},
 		});
+		if (sequence !== endpointRefreshSequence) return;
 		if (value.endpointMode === "manual") {
 			renderOptions(endpoint, choices, "", "(Disabled)");
 			renderManualEndpointInput();
@@ -369,8 +385,9 @@ export function createEndpointConfigurationEditor({
 
 	return Object.freeze({
 		refresh,
-		setAdapterConfiguration(configuration) {
+		setAdapterConfiguration(configuration, options = {}) {
 			fixedAdapter = configuration;
+			resolveEndpoints = options.resolveEndpoints !== false;
 			return refresh();
 		},
 		get value() { return completeValue(); },
@@ -485,10 +502,10 @@ export function createEndpointConfiguration({
 			return;
 		}
 		const adapterConfiguration = activeAdapterConfiguration();
-		if (!adapterConfiguration || !adapterConfiguration.adapterId) {
-			return;
-		}
-		await endpointEditor.setAdapterConfiguration(adapterConfiguration);
+		await endpointEditor.setAdapterConfiguration(
+			adapterConfiguration || value.manualAdapterConfiguration || { adapterId: "", values: {} },
+			{ resolveEndpoints: Boolean(adapterConfiguration && adapterConfiguration.adapterId) },
+		);
 	}
 
 	addField("Configuration:", mode);
@@ -503,15 +520,14 @@ export function createEndpointConfiguration({
 		container: manualContainer,
 		endpointService,
 		configuration: value.manualAdapterConfiguration,
-		onChange(adapterConfiguration) {
-			const adapterChanged = !value.manualAdapterConfiguration
-				|| value.manualAdapterConfiguration.adapterId !== adapterConfiguration.adapterId;
+		async onChange(adapterConfiguration) {
 			value = { ...value, manualAdapterConfiguration: adapterConfiguration };
 			if (initializingManualAdapter) {
 				return;
 			}
-			if (value.mode === "manual" && adapterChanged) {
-				refreshEndpoint();
+			// Namespace and other adapter fields affect the resolved address too.
+			if (value.mode === "manual") {
+				await refreshEndpoint();
 			}
 			emitChange();
 		},
@@ -525,7 +541,9 @@ export function createEndpointConfiguration({
 		guiMessageType,
 		endpointType,
 		configuration: value.endpointConfiguration,
-		fixedAdapterConfiguration: activeAdapterConfiguration() || { adapterId: "", values: {} },
+		fixedAdapterConfiguration: activeAdapterConfiguration()
+			|| value.manualAdapterConfiguration || { adapterId: "", values: {} },
+		resolveEndpoints: Boolean(activeAdapterConfiguration()),
 		onChange(endpointConfiguration) {
 			value = { ...value, endpointConfiguration: endpointConfigurationOf(endpointConfiguration) };
 			emitChange();
@@ -559,6 +577,19 @@ export function createEndpointConfiguration({
 			renderRobotModels();
 			updateMode();
 			await refreshEndpoint();
+		},
+		async selectRobotModel(robotModelId) {
+			// An empty selection clears the vehicle without changing the endpoint
+			// choices or falling back to the Manual adapter configuration.
+			if (robotModelId !== null && robotModelId !== "" && (typeof robotModelId !== "string"
+				|| !getRobotModels().some((robot) => robot.id === robotModelId))) {
+				return;
+			}
+			value = { ...value, mode: "robotmodel", robotModelId: robotModelId || "" };
+			renderRobotModels();
+			updateMode();
+			await refreshEndpoint();
+			emitChange();
 		},
 		get value() { return value; },
 		get activeConfiguration() {

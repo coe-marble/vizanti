@@ -27,13 +27,16 @@ let server_url = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 let zoomLevel = 12;
 
 let endpointConfiguration = null;
-let gotoNavSatFixEndpointConfiguration = null;
-let gotoPoseEndpointConfiguration = null;
-let gotoMessageMode = "navsatfix";
+let gotoTopicEndpointConfiguration = null;
+let useGotoAction = false;
+let gotoActionEndpointConfiguration = defaultGotoActionConfiguration();
+let gotoActionEndpointConfigurationEditor;
+let gotoActionSequence = 0;
+let activeGotoAction = null;
+let gotoReplacementPending = false;
 let useManualFix = false;
 let endpointConfigurationEditor;
-let gotoNavSatFixEndpointConfigurationEditor;
-let gotoPoseEndpointConfigurationEditor;
+let gotoTopicEndpointConfigurationEditor;
 const navSatFixMessageType = guiMessages.GUI_MESSAGE_TYPE.NAV_SAT_FIX;
 let mapSubscription = undefined;
 let map_fix = undefined;
@@ -42,6 +45,7 @@ let enu_origin = undefined;
 let enuToScreenMat = undefined;
 let last_fix_key = undefined;
 let update_throttle = undefined;
+let preserveStatusThroughNextDraw = false;
 
 const icon = document.getElementById("{uniqueID}_icon").getElementsByTagName('img')[0];
 
@@ -57,17 +61,20 @@ const text_alt = document.getElementById("{uniqueID}_altitude");
 const text_cov = document.getElementById("{uniqueID}_covariance");
 const text_frame = document.getElementById("{uniqueID}_frame");
 const fixedPointInput = document.getElementById("{uniqueID}_fixed_point");
+const manualFixFrameInput = document.getElementById("{uniqueID}_manual_fix_frame_id");
 const setFixedPointButton = document.getElementById("{uniqueID}_set_fixed_point");
 const useManualFixBox = document.getElementById("{uniqueID}_configure_goto");
 const manualFixSection = document.getElementById("{uniqueID}_manual_fix_section");
 const navSatFixInputSection = document.getElementById("{uniqueID}_navsatfix_input_section");
-const publishPoseStampedBox = document.getElementById("{uniqueID}_publish_pose_stamped");
+const useGotoActionBox = document.getElementById("{uniqueID}_use_goto_action");
+const gotoActionEndpointConfigurationContainer = document.getElementById("{uniqueID}_goto_action_endpoint_configuration");
+const gotoTopicOptions = document.getElementById("{uniqueID}_goto_topic_options");
 const gotoEndpointHeading = document.getElementById("{uniqueID}_goto_endpoint_heading");
-const gotoNavSatFixEndpointConfigurationContainer = document.getElementById("{uniqueID}_goto_navsatfix_endpoint_configuration");
-const gotoPoseEndpointConfigurationContainer = document.getElementById("{uniqueID}_goto_pose_endpoint_configuration");
+const gotoTopicEndpointConfigurationContainer = document.getElementById("{uniqueID}_goto_topic_endpoint_configuration");
 const contextMenu = document.getElementById("{uniqueID}_context_menu");
 const mapPointer = document.getElementById("{uniqueID}_map_pointer");
 const gotoPointAction = document.getElementById("{uniqueID}_goto_point_action");
+const stopGotoPointAction = document.getElementById("{uniqueID}_stop_goto_point_action");
 let contextMenuLocksMapInput = false;
 
 contextMenu.addEventListener("mousedown", (event) => event.stopPropagation());
@@ -82,32 +89,73 @@ function closeContextMenu(){
 	}
 }
 
+function defaultGotoActionConfiguration() {
+	return {
+		mode: "manual",
+		manualAdapterConfiguration: {
+			adapterId: "ros2",
+			values: { namespace: "", tfFrame: "base_link" },
+		},
+		endpointConfiguration: {
+			endpointValues: { actionType: "nav2_msgs/action/NavigateToPose" },
+			endpointId: "navigate_to_pose",
+			manualEndpointId: "navigate_to_pose",
+			endpointMode: "manual",
+			endpoint: null,
+		},
+	};
+}
+
+function getGotoPointEditor() {
+	if (useGotoAction) return gotoActionEndpointConfigurationEditor;
+	return gotoTopicEndpointConfigurationEditor;
+}
+
+function getGotoPointConfiguration() {
+	const editor = getGotoPointEditor();
+	return editor ? editor.activeConfiguration : null;
+}
+
+async function syncGotoVehicleSelection(vehicle) {
+	// Robot clicks feed the destination editors; configuring an endpoint never
+	// changes which robot is selected on the map.
+	const editors = [gotoTopicEndpointConfigurationEditor, gotoActionEndpointConfigurationEditor];
+	await Promise.all(editors.map(async (editor) => {
+		if (!editor) return;
+		if (vehicle) {
+			await editor.selectRobotModel(vehicle.id);
+		} else if (editor.value.mode === "robotmodel") {
+			await editor.selectRobotModel(null);
+		}
+	}));
+	updateGotoPointAvailability();
+}
+
 function updateGotoPointAvailability() {
-	const editor = gotoMessageMode === "pose_stamped"
-		? gotoPoseEndpointConfigurationEditor : gotoNavSatFixEndpointConfigurationEditor;
-	const configured = editor && editor.activeConfiguration;
-	const selectedVehicle = vehicleSelectionModule.getSelectedVehicle();
-	const available = configured && selectedVehicle;
+	const configured = getGotoPointConfiguration();
+	const hasEndpoint = Boolean(configured && configured.endpoint);
+	const available = hasEndpoint;
 	gotoPointAction.classList.toggle("menu-item-disabled", !available);
 	gotoPointAction.setAttribute("aria-disabled", String(!available));
-	if (!selectedVehicle) {
-		gotoPointAction.title = "Select a Robot Model before sending Go To Point";
-	} else if (!configured) {
+	if (!hasEndpoint) {
 		gotoPointAction.title = "Configure a Go To Point endpoint first";
 	} else {
 		gotoPointAction.title = "Send Go To Point to the configured endpoint";
 	}
 }
 
-window.addEventListener("vehicle_selection_changed", updateGotoPointAvailability);
+window.addEventListener("vehicle_selection_changed", (event) => {
+	void syncGotoVehicleSelection(event.detail).catch(error => {
+		status.setError(`Could not update Go To Point vehicle: ${error.message}`);
+	});
+});
 
 function updateGotoEndpointConfigurationVisibility() {
-	const poseStamped = gotoMessageMode === "pose_stamped";
-	publishPoseStampedBox.checked = poseStamped;
-	gotoEndpointHeading.innerText = poseStamped
-		? "PoseStamped Output Configuration" : "NavSatFix Output Configuration";
-	gotoNavSatFixEndpointConfigurationContainer.style.display = poseStamped ? "none" : "";
-	gotoPoseEndpointConfigurationContainer.style.display = poseStamped ? "" : "none";
+	useGotoActionBox.checked = useGotoAction;
+	gotoTopicOptions.style.display = useGotoAction ? "none" : "";
+	gotoActionEndpointConfigurationContainer.style.display = useGotoAction ? "" : "none";
+	gotoEndpointHeading.innerText = useGotoAction ? "Action Configuration" : "Topic Output Configuration";
+	gotoTopicEndpointConfigurationContainer.style.display = useGotoAction ? "none" : "";
 	updateGotoPointAvailability();
 }
 
@@ -170,6 +218,14 @@ tileServerString.addEventListener('blur', function () {
 });
 
 let drawPending = false;
+function setDrawStatusOK(){
+	if (!preserveStatusThroughNextDraw) {
+		status.setOK();
+	} else {
+		preserveStatusThroughNextDraw = false;
+	}
+}
+
 function scheduleDraw() {
     if (!drawPending) {
         drawPending = true;
@@ -193,9 +249,13 @@ ctx.clip = function(){};
 if(settings.hasOwnProperty("{uniqueID}")){
 	const loaded_data  = settings["{uniqueID}"];
 	endpointConfiguration = loaded_data.endpoint_configuration || null;
-	gotoNavSatFixEndpointConfiguration = loaded_data.goto_navsatfix_endpoint_configuration || null;
-	gotoPoseEndpointConfiguration = loaded_data.goto_pose_endpoint_configuration || null;
-	gotoMessageMode = loaded_data.goto_message_mode === "pose_stamped" ? "pose_stamped" : "navsatfix";
+	// Preserve the previously selected output when migrating to one Message dropdown.
+	gotoTopicEndpointConfiguration = loaded_data.goto_topic_endpoint_configuration
+		|| (loaded_data.goto_message_mode === "pose_stamped"
+			? loaded_data.goto_pose_endpoint_configuration : loaded_data.goto_navsatfix_endpoint_configuration)
+		|| null;
+	gotoActionEndpointConfiguration = loaded_data.goto_action_endpoint_configuration || defaultGotoActionConfiguration();
+	useGotoAction = loaded_data.use_goto_action === true;
 	useManualFix = loaded_data.use_manual_fix === true;
 	server_url = loaded_data.server_url;
 
@@ -205,7 +265,10 @@ if(settings.hasOwnProperty("{uniqueID}")){
 		copyright = "";
 
 	tileServerString.value = server_url;
-	fixedPointInput.value = loaded_data.fixed_point;
+	const savedFixParts = (loaded_data.fixed_point || "0.0,0.0,0.0").split(",");
+	const legacyFrame = savedFixParts.length === 4 ? savedFixParts.shift().trim() : "";
+	manualFixFrameInput.value = loaded_data.manual_fix_frame_id || legacyFrame || tf.fixed_frame || "map";
+	fixedPointInput.value = savedFixParts.join(",");
 
 	smoothingCheckbox.checked = loaded_data.smoothing;
 	ignoreRotationCheckbox.checked = loaded_data.ignore_rotation ?? false;
@@ -218,11 +281,12 @@ if(settings.hasOwnProperty("{uniqueID}")){
 function saveSettings(){
 	settings["{uniqueID}"] = {
 		endpoint_configuration: endpointConfiguration,
-		goto_navsatfix_endpoint_configuration: gotoNavSatFixEndpointConfiguration,
-		goto_pose_endpoint_configuration: gotoPoseEndpointConfiguration,
-		goto_message_mode: gotoMessageMode,
+		goto_topic_endpoint_configuration: gotoTopicEndpointConfiguration,
+		use_goto_action: useGotoAction,
+		goto_action_endpoint_configuration: gotoActionEndpointConfiguration,
 		use_manual_fix: useManualFix,
 		fixed_point: fixedPointInput.value,
+		manual_fix_frame_id: manualFixFrameInput.value,
 		server_url: server_url,
 		opacity: opacitySlider.value,
 		smoothing: smoothingCheckbox.checked,
@@ -231,10 +295,24 @@ function saveSettings(){
 	settings.save();
 }
 
-function syncGlobalFixedFrame(frameId){
-	const globalSettingsWidget = settings.navbar?.find((widget) => widget.type === "settings");
-	if(globalSettingsWidget && settings[globalSettingsWidget.id])
-		settings[globalSettingsWidget.id].fixed_frame = frameId;
+function refreshMapFixFrame(){
+	if (!map_fix) return false;
+	map_fix.frame = tf.getAbsoluteTransform({
+		frame_id: map_fix.frameId, stamp: map_fix.stamp,
+	});
+	if (!map_fix.frame) {
+		status.setError(`Required transform frame "${map_fix.frameId}" not found.`);
+		return false;
+	}
+	return true;
+}
+
+function centerViewOnFix(){
+	const position = map_fix.frame.translation;
+	view.center = { x: position.x, y: position.y };
+	settings.view.center = view.center;
+	settings.save();
+	view.sendUpdateEvent();
 }
 
 function findParentTile(x, y, z, maxLevelsUp = 4) {
@@ -463,9 +541,10 @@ async function drawTiles(){
 	if(!map_fix){
 		return;
 	}
+	if (!refreshMapFixFrame()) return;
 
 	if(opacitySlider.value == 0.0){
-		status.setOK();
+		setDrawStatusOK();
 		return;
 	}
 
@@ -575,7 +654,7 @@ async function drawTiles(){
 		ctx.fillText(copyright, 5, hei-5);
 	}
 
-	status.setOK();
+	setDrawStatusOK();
 }
 
 const COVARIANCE_TYPE = {
@@ -685,6 +764,11 @@ function updateFixData(){
 }
 
 function handleGotoPoint(pointX, pointY) {
+	if (!map_fix || !enu_origin) {
+		status.setError("No map fix available for Go To Point.");
+		return;
+	}
+	if (!refreshMapFixFrame()) return;
 	const rect = canvas.getBoundingClientRect();
 
 	// extract lat lon from screen coordinates
@@ -698,71 +782,192 @@ function handleGotoPoint(pointX, pointY) {
 		z: -frame.translation.z
 	};
 
-	const frameLocal = tf.applyRotation(d, frame.rotation, true);
-	const displayedLocal = ignoreRotationCheckbox.checked ? d : frameLocal;
+	const displayedLocal = ignoreRotationCheckbox.checked
+		? d : tf.applyRotation(d, frame.rotation, true);
 	const lla = Navsat.enuGroundToLla(displayedLocal.x, displayedLocal.y, enu_origin);
 	publishGotoPoint(lla, enuPos);
 }
 
-function publishGotoPoint(lla, mapPoint) {
-	const poseStamped = gotoMessageMode === "pose_stamped";
-	const editor = poseStamped
-		? gotoPoseEndpointConfigurationEditor : gotoNavSatFixEndpointConfigurationEditor;
-	const configuration = editor ? editor.activeConfiguration : null;
-	if (!configuration) {
+function updateStopGotoPointAvailability() {
+	const available = gotoReplacementPending || (activeGotoAction !== null && !activeGotoAction.cancelRequested);
+	stopGotoPointAction.classList.toggle("menu-item-disabled", !available);
+	stopGotoPointAction.setAttribute("aria-disabled", String(!available));
+	stopGotoPointAction.title = gotoReplacementPending ? "Cancel the pending Go To Point goal"
+		: activeGotoAction === null ? "No Go To Point action in progress"
+		: activeGotoAction.cancelRequested ? "Waiting for cancellation"
+			: "Cancel the Go To Point action in progress";
+}
+
+async function cancelGotoAction(record) {
+	if (!record.handle) return true;
+	try {
+		await record.handle.cancel();
+		if (activeGotoAction === record) status.setOK("Go To Point cancellation requested.");
+		return true;
+	} catch (error) {
+		record.cancelRequested = false;
+		if (activeGotoAction === record) {
+			status.setError(`Could not stop Go To Point: ${error.message}`);
+			updateStopGotoPointAvailability();
+		}
+		return false;
+	}
+}
+
+async function stopGotoPoint(cancelReplacement = true) {
+	if (cancelReplacement && gotoReplacementPending) {
+		gotoReplacementPending = false;
+		++gotoActionSequence;
+		status.setOK("Pending Go To Point goal cancelled.");
+		updateStopGotoPointAvailability();
+	}
+	const record = activeGotoAction;
+	if (!record || record.cancelRequested) return true;
+	record.cancelRequested = true;
+	updateStopGotoPointAvailability();
+	// If submission is still pending, cancel as soon as its handle arrives.
+	return cancelGotoAction(record);
+}
+
+function getGotoPose(configuration, mapPoint, stamp) {
+	const configuredFrame = configuration.adapterValues && configuration.adapterValues.tfFrame;
+	const frameId = typeof configuredFrame === "string" && configuredFrame.trim()
+		? configuredFrame.trim() : tf.fixed_frame;
+	let position = { x: mapPoint.x, y: mapPoint.y, z: Number.isFinite(mapPoint.z) ? mapPoint.z : 0 };
+	let orientation = { x: 0, y: 0, z: 0, w: 1 };
+	if (frameId !== tf.fixed_frame) {
+		const transform = tf.getAbsoluteTransform({ frame_id: frameId, stamp });
+		if (!transform) {
+			throw new Error(`No transform from ${tf.fixed_frame} to configured frame ${frameId}.`);
+		}
+		position = tf.applyRotation({
+			x: position.x - transform.translation.x,
+			y: position.y - transform.translation.y,
+			z: position.z - transform.translation.z,
+		}, transform.rotation, true);
+		const inverse = transform.rotation.inverse();
+		orientation = { x: inverse.x, y: inverse.y, z: inverse.z, w: inverse.w };
+	}
+	return guiMessages.createPose({ frameId, stamp, position, orientation });
+}
+
+async function publishGotoPoint(lla, mapPoint) {
+	const configuration = getGotoPointConfiguration();
+	if (!configuration || !configuration.endpoint) {
 		status.setError("No Go To Point endpoint configured.");
 		return;
 	}
 
 	const now = Date.now();
-	const stamp = { sec: Math.floor(now / 1000), nanosec: (now % 1000) * 1e6 };
-	if (poseStamped) {
-		endpointService.publish(configuration, guiMessages.createPoseStamped({
-			frameId: tf.fixed_frame,
-			stamp,
-			position: {
-				x: mapPoint.x,
-				y: mapPoint.y,
-				z: Number.isFinite(mapPoint.z) ? mapPoint.z : 0,
-			},
-			orientation: { x: 0, y: 0, z: 0, w: 1 },
-		}));
-	} else {
-		endpointService.publish(configuration, guiMessages.createNavSatFix({
-			frameId: map_fix.frameId,
-			stamp,
-			status: 0,
-			service: 0,
-			latitude: lla.latitude,
-			longitude: lla.longitude,
-			altitude: lla.altitude ?? 0.0,
-			positionCovariance: Array(9).fill(0),
-			positionCovarianceType: 0,
-		}));
+	let stamp = { sec: Math.floor(now / 1000), nanosec: (now % 1000) * 1e6 };
+	try {
+		if (useGotoAction) {
+			let pose = getGotoPose(configuration, mapPoint, stamp);
+			const sequence = ++gotoActionSequence;
+			if (activeGotoAction || gotoReplacementPending) {
+				gotoReplacementPending = true;
+				if (!await stopGotoPoint(false)) {
+					if (sequence === gotoActionSequence) gotoReplacementPending = false;
+					updateStopGotoPointAvailability();
+					return;
+				}
+				if (sequence !== gotoActionSequence) return;
+				status.setOK("Waiting one second before sending the new Go To Point goal.");
+				await new Promise(resolve => setTimeout(resolve, 1000));
+				if (sequence !== gotoActionSequence) return;
+				gotoReplacementPending = false;
+				// The robot may have moved during cancellation; use a fresh pose
+				// transform and timestamp when expressing the clicked map point.
+				const refreshedNow = Date.now();
+				stamp = { sec: Math.floor(refreshedNow / 1000), nanosec: (refreshedNow % 1000) * 1e6 };
+				pose = getGotoPose(configuration, mapPoint, stamp);
+			}
+			// Rapid updates can overlap while cancellation is being sent.
+			// Start only the most recently requested replacement.
+			if (sequence !== gotoActionSequence) return;
+			const record = { handle: null, cancelRequested: false };
+			activeGotoAction = record;
+			updateStopGotoPointAvailability();
+			try {
+				const action = await endpointService.runAction(configuration, {
+					pose: {
+						header: { frame_id: pose.frameId, stamp },
+						pose: { position: pose.position, orientation: pose.orientation },
+					},
+					behavior_tree: "",
+				}, {
+					onGoalAccepted() {
+						if (activeGotoAction === record && !record.cancelRequested) {
+							status.setOK("Go To Point goal accepted.");
+						}
+					},
+				});
+				record.handle = action;
+				if (record.cancelRequested) await cancelGotoAction(record);
+				else if (activeGotoAction === record) status.setOK("Go To Point goal sent.");
+				const result = await action.result;
+				if (activeGotoAction !== record) return;
+				if (result.status === 4) status.setOK("Go To Point completed.");
+				else if (result.status === 5) status.setOK("Go To Point cancelled.");
+				else {
+					const detail = result.result && result.result.error_msg;
+					status.setError(`Go To Point ended with action status ${result.status}.${detail ? ` ${detail}` : ""}`);
+				}
+			} catch (error) {
+				if (activeGotoAction === record) status.setError(`Go To Point failed: ${error.message}`);
+			} finally {
+				if (activeGotoAction === record) {
+					activeGotoAction = null;
+					updateStopGotoPointAvailability();
+				}
+			}
+			return;
+		} else {
+			await endpointService.publish(configuration, guiMessages.createNavigationTarget({
+				// NavSatFix has its own coordinate frame and does not require a
+				// transform into the pose output frame.
+				pose: getGotoPose(configuration.outputMessageId === "sensor_msgs/msg/NavSatFix"
+					? {} : configuration, mapPoint, stamp),
+				fix: guiMessages.createNavSatFix({
+					frameId: map_fix.frameId,
+					stamp,
+					status: 0,
+					service: 0,
+					latitude: lla.latitude,
+					longitude: lla.longitude,
+					altitude: lla.altitude ?? 0.0,
+					positionCovariance: Array(9).fill(0),
+					positionCovarianceType: 0,
+				}),
+			}));
+		}
+	} catch (error) {
+		updateStopGotoPointAvailability();
+		status.setError(`Go To Point failed: ${error.message}`);
+		return;
 	}
 	status.setOK();
 }
 
 
-window.handleContextMenuAction = function(event, action) {
-	if(action == "goto_point"){
-		const editor = gotoMessageMode === "pose_stamped"
-			? gotoPoseEndpointConfigurationEditor : gotoNavSatFixEndpointConfigurationEditor;
-		if (vehicleSelectionModule.getSelectedVehicle() && editor && editor.activeConfiguration) {
-			let pinX = mapPointer.offsetLeft + mapPointer.width / 2;
-			let pinY = mapPointer.offsetTop + mapPointer.height;
-			handleGotoPoint(pinX, pinY);
-		}
+gotoPointAction.addEventListener("click", () => {
+	if (getGotoPointConfiguration()?.endpoint) {
+		handleGotoPoint(gotoClickPosition.x, gotoClickPosition.y);
 	}
-
 	closeContextMenu();
-
-}
+});
+stopGotoPointAction.addEventListener("click", () => {
+	void stopGotoPoint();
+	closeContextMenu();
+});
+updateStopGotoPointAvailability();
+let gotoClickPosition = { x: 0, y: 0 };
 
 
 function initialize(){
 	if (useManualFix) {
-		applyFixedPoint();
+		preserveStatusThroughNextDraw = true;
+		applyFixedPoint(false);
 	} else {
 		connect();
 	}
@@ -772,6 +977,8 @@ function initialize(){
 canvas.addEventListener("contextmenu", (event) => {
 	event.preventDefault();
 	event.stopPropagation();
+	gotoClickPosition = { x: event.clientX, y: event.clientY };
+	updateStopGotoPointAvailability();
 	contextMenu.style.left = `${event.pageX+10}px`;
     contextMenu.style.top = `${event.pageY+10}px`;
 	let w = mapPointer.style.width.replace("px", "");
@@ -792,53 +999,48 @@ canvas.addEventListener("click", (event) => {
 });
 
 
-function applyFixedPoint() {
+function applyFixedPoint(reportStatus = true) {
 	const input = fixedPointInput.value.trim();
 
 	if(!fixedPointHasValidData(input)){
 		status.setError("Fixed point input is empty.");
-		return;
+		return false;
 	}
 
 	const parts = input.split(",");
-	if(parts.length != 4){
-		status.setError("Fixed point input must be in the format: frame_id,latitude,longitude,altitude");
-		return;
+	if(parts.length != 3){
+		status.setError("Fixed point input must be in the format: latitude,longitude,altitude");
+		return false;
 	}
 
-	const frame_id = parts[0].trim();
-	const lat = parseFloat(parts[1].trim());
-	const lon = parseFloat(parts[2].trim());
-	const alt = parseFloat(parts[3].trim());
+	const lat = parseFloat(parts[0].trim());
+	const lon = parseFloat(parts[1].trim());
+	const alt = parseFloat(parts[2].trim());
+	const frameId = manualFixFrameInput.value.trim();
 
+	if (!frameId) {
+		status.setError("Manual fix Frame ID must be specified.");
+		return false;
+	}
 
-	if(frame_id === "" || isNaN(lat) || isNaN(lon) || isNaN(alt)){
-		status.setError("Frame, latitude, longitude, and altitude must be valid.");
-		return;
+	if(![lat, lon, alt].every(Number.isFinite)){
+		status.setError("Latitude, longitude, and altitude must be valid.");
+		return false;
 	}
 
 	text_lat.innerText = "Latitude: " + lat.toFixed(8)+"°";
 	text_lon.innerText = "Longitude: " + lon.toFixed(8)+"°";
 	text_alt.innerText = "Altitude: " + alt.toFixed(2)+" m";
 
-	text_frame.innerText = "TF Frame: "+frame_id;
-
-	// Restore the fixed frame that belongs to the saved datum so the map can
-	// render before TF has received a transform for that frame.
-	syncGlobalFixedFrame(frame_id);
-	tf.setFixedFrame(frame_id);
+	text_frame.innerText = "TF Frame: " + frameId;
+	manualFixFrameInput.value = frameId;
+	fixedPointInput.value = parts.map(part => part.trim()).join(",");
 
 	const stamp = { sec: 0, nanosec: 0 };
-	let frame = tf.getAbsoluteTransform({ frame_id, stamp });
-	if(!frame){
-		status.setError("Required transform frame \""+frame_id+"\" not found.");
-		return;
-	}
 
 	map_fix = {
-		frameId: frame_id,
+		frameId,
 		stamp,
-		frame: frame,
 		latitude: lat,
 		longitude: lon,
 		altitude: alt,
@@ -848,17 +1050,27 @@ function applyFixedPoint() {
 	// The tile corner cache is expressed in the datum's ENU frame. Rebuild it
 	// with the new datum before culling or drawing any tiles.
 	updateFixData();
+	saveSettings();
+	if (!refreshMapFixFrame()) {
+		scheduleDraw();
+		return false;
+	}
 
 	scheduleDraw();
-	status.setOK();
-	saveSettings();
+	if (reportStatus) {
+		status.setOK();
+	}
+	return true;
 }
 
 setFixedPointButton.addEventListener("click", () => {
 	closeContextMenu();
 	view.setInputMovementEnabled(true);
 	view.handleDragEnd();
-	applyFixedPoint();
+	if (applyFixedPoint()) {
+		centerViewOnFix();
+		settings.flush();
+	}
 });
 
 icon.addEventListener("click", (event) => {
@@ -880,38 +1092,38 @@ endpointConfigurationEditor = createEndpointConfiguration({
 	},
 });
 
-gotoNavSatFixEndpointConfigurationEditor = createEndpointConfiguration({
-	container: gotoNavSatFixEndpointConfigurationContainer,
+gotoTopicEndpointConfigurationEditor = createEndpointConfiguration({
+	container: gotoTopicEndpointConfigurationContainer,
 	endpointService,
-	guiMessageType: navSatFixMessageType,
+	guiMessageType: guiMessages.GUI_MESSAGE_TYPE.NAVIGATION_TARGET,
 	endpointType: "topic",
-	configuration: gotoNavSatFixEndpointConfiguration,
+	configuration: gotoTopicEndpointConfiguration,
+	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
 	onChange(configuration) {
-		gotoNavSatFixEndpointConfiguration = configuration;
+		gotoTopicEndpointConfiguration = configuration;
 		saveSettings();
 		updateGotoPointAvailability();
 	},
 });
 
-gotoPoseEndpointConfigurationEditor = createEndpointConfiguration({
-	container: gotoPoseEndpointConfigurationContainer,
+gotoActionEndpointConfigurationEditor = createEndpointConfiguration({
+	container: gotoActionEndpointConfigurationContainer,
 	endpointService,
-	guiMessageType: guiMessages.GUI_MESSAGE_TYPE.POSE_STAMPED,
-	endpointType: "topic",
-	configuration: gotoPoseEndpointConfiguration,
+	endpointType: "action",
+	configuration: gotoActionEndpointConfiguration,
+	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
 	onChange(configuration) {
-		gotoPoseEndpointConfiguration = configuration;
+		gotoActionEndpointConfiguration = configuration;
 		saveSettings();
 		updateGotoPointAvailability();
 	},
 });
 
-publishPoseStampedBox.addEventListener("change", () => {
-	gotoMessageMode = publishPoseStampedBox.checked ? "pose_stamped" : "navsatfix";
+useGotoActionBox.addEventListener("change", () => {
+	useGotoAction = useGotoActionBox.checked;
 	updateGotoEndpointConfigurationVisibility();
 	saveSettings();
 });
-
 
 useManualFixBox.addEventListener("change", () => {
 	useManualFix = useManualFixBox.checked;
@@ -925,8 +1137,9 @@ useManualFixBox.addEventListener("change", () => {
 });
 
 await endpointConfigurationEditor.refresh();
-await gotoNavSatFixEndpointConfigurationEditor.refresh();
-await gotoPoseEndpointConfigurationEditor.refresh();
+await gotoTopicEndpointConfigurationEditor.refresh();
+await gotoActionEndpointConfigurationEditor.refresh();
+await syncGotoVehicleSelection(vehicleSelectionModule.getSelectedVehicle());
 updateGotoEndpointConfigurationVisibility();
 updateFixSourceVisibility();
 initialize();
@@ -939,11 +1152,14 @@ function resizeScreen(){
 }
 
 window.addEventListener("navsat_tilecache_updated", scheduleDraw);
-window.addEventListener("tf_fixed_frame_changed", scheduleDraw);
+window.addEventListener("tf_fixed_frame_changed", () => {
+	refreshMapFixFrame();
+	scheduleDraw();
+});
 window.addEventListener("tf_changed", ()=>{
 	if (useManualFix && !map_fix) {
 		applyFixedPoint();
-	} else if(map_fix && map_fix.frameId != tf.fixed_frame){
+	} else if(map_fix){
 		scheduleDraw();
 	}
 });

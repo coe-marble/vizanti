@@ -509,7 +509,21 @@ const imuMappings = Object.freeze({
 	}),
 });
 
+// Output formats supported by a destination containing both coordinate systems.
+const navigationTargetMappings = Object.freeze({
+	"sensor_msgs/msg/NavSatFix": Object.freeze({
+		toNative(message) { return navSatFixMappings["sensor_msgs/msg/NavSatFix"].toNative(message.fix); },
+	}),
+	"geometry_msgs/msg/Pose": Object.freeze({
+		toNative(message) { return poseMappings["geometry_msgs/msg/Pose"].toNative(message.pose); },
+	}),
+	"geometry_msgs/msg/PoseStamped": Object.freeze({
+		toNative(message) { return poseStampedMappings["geometry_msgs/msg/PoseStamped"].toNative(message.pose); },
+	}),
+});
+
 function mappingsFor(guiMessageType) {
+	if (guiMessageType === GUI_MESSAGE_TYPE.NAVIGATION_TARGET) return navigationTargetMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.FLOAT) return floatMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.BOOL) return boolMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.EMPTY) return emptyMappings;
@@ -553,9 +567,8 @@ function nativeServiceRequest(request) {
 
 function normalizedNamespace(configuration) {
 	const namespace = configuration && typeof configuration.namespace === "string"
-		? configuration.namespace.trim().replace(/\/+$/g, "") : "";
-	if (!namespace || namespace === "/") return "";
-	return namespace.startsWith("/") ? namespace : `/${namespace}`;
+		? configuration.namespace.trim().replace(/^\/+|\/+$/g, "") : "";
+	return namespace === "" ? "" : `/${namespace}`;
 }
 
 function belongsToNamespace(topic, configuration) {
@@ -569,6 +582,15 @@ function resolveEndpointAddress(address, configuration) {
 	if (endpoint.startsWith("/")) return endpoint;
 	const namespace = normalizedNamespace(configuration);
 	return namespace === "" ? `/${endpoint}` : `${namespace}/${endpoint}`;
+}
+
+function resolveActionAddress(address, configuration) {
+	const endpoint = typeof address === "string" ? address.trim() : "";
+	// A bare action name is relative to the configured vehicle namespace,
+	// including the commonly entered form /navigate_to_pose. Qualified
+	// absolute names such as /other_robot/navigate_to_pose stay explicit.
+	const bareName = endpoint.replace(/^\/+/, "");
+	return resolveEndpointAddress(bareName.includes("/") ? endpoint : bareName, configuration);
 }
 
 function requireEndpointString(endpoint, field) {
@@ -669,8 +691,8 @@ function sendActionOperation(ros, operation) {
 const actionEventBridge = Symbol("vizantiActionEventBridge");
 
 function installActionEventBridge(ros) {
-	if (ros[actionEventBridge]) return;
 	const socket = ros.socket;
+	if (ros[actionEventBridge] === socket) return;
 	if (typeof socket?.addEventListener !== "function") {
 		throw new TypeError("Rosbridge action operations require an active WebSocket connection.");
 	}
@@ -687,7 +709,7 @@ function installActionEventBridge(ros) {
 			}
 		}
 	});
-	ros[actionEventBridge] = true;
+	ros[actionEventBridge] = socket;
 }
 
 async function runAction(client, endpoint, goal, options) {
@@ -746,6 +768,13 @@ async function runAction(client, endpoint, goal, options) {
 		if (message?.id !== actionId || message?.action !== actionName) return;
 		dispose();
 		const values = message.values;
+		if (message.result === false || message.status === 0) {
+			const detail = typeof values === "string" ? values
+				: values && typeof values.error_msg === "string" ? values.error_msg
+					: "The action server returned an unknown status.";
+			rejectResult(new Error(`Action ${actionName}: ${detail}`));
+			return;
+		}
 		resolveResult({
 			status: message.status ?? 0,
 			result: values && typeof values === "object"
@@ -768,7 +797,7 @@ async function runAction(client, endpoint, goal, options) {
 			startTimeoutId = setTimeout(() => {
 				dispose();
 				rejectResult(new Error(
-					`Timed out after ${startTimeoutMs} ms waiting for action feedback or a result.`,
+					`Action ${actionName}: timed out after ${startTimeoutMs} ms waiting for feedback or a result.`,
 				));
 			}, startTimeoutMs);
 		}
@@ -930,7 +959,7 @@ export function createRos2Adapter({ ROSLIB: roslib, getClient, createTf }) {
 					id: endpointId,
 					label: endpointId,
 					endpoint: {
-						action: resolveEndpointAddress(endpointId, configuration),
+						action: resolveActionAddress(endpointId, configuration),
 						actionType,
 					},
 				};

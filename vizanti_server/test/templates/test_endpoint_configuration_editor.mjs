@@ -2,51 +2,7 @@ import assert from 'assert';
 import { createAdapterConfigurationEditor } from '../../public/js/modules/adapter_configuration_editor.js';
 import { createEndpointConfiguration, createEndpointConfigurationEditor } from '../../public/js/modules/endpoint_configuration_editor.js';
 
-function createDocumentStub() {
-	const created = [];
-	function createElement(tagName) {
-		const element = {
-			tagName,
-			children: [],
-			listeners: {},
-			className: '',
-			value: '',
-			hidden: false,
-			disabled: false,
-			checked: false,
-			appendChild(child) {
-				child.parentNode = this;
-				this.children.push(child);
-				return child;
-			},
-			addEventListener(type, listener) {
-				this.listeners[type] = listener;
-			},
-		};
-		Object.defineProperty(element, 'innerHTML', {
-			get() { return ''; },
-			set() { this.children = []; },
-		});
-		created.push(element);
-		return element;
-	}
-	return {
-		created,
-		document: {
-			createElement,
-			createTextNode(textContent) { return { textContent }; },
-		},
-	};
-}
-
-function withDocument(callback) {
-	const originalDocument = global.document;
-	const stub = createDocumentStub();
-	global.document = stub.document;
-	return Promise.resolve(callback(stub)).finally(() => {
-		global.document = originalDocument;
-	});
-}
+import { withDocument } from './endpoint_test_helpers.mjs';
 
 describe('endpoint configuration editor', function () {
 	it('renders every adapter configuration field on its own row', async function () {
@@ -199,6 +155,47 @@ describe('endpoint configuration editor', function () {
 		});
 	});
 
+	it('rebuilds a manual endpoint after namespace edits without waiting for discovery', async function () {
+		await withDocument(async ({ created, document }) => {
+			let discoveryCalls = 0;
+			const endpointService = {
+				listAdapters: () => [{ id: 'ros2', label: 'ROS2' }],
+				configurationFields: () => [{ id: 'namespace', label: 'Namespace', defaultValue: '' }],
+				endpointFields: () => [
+					{ id: 'outputMessageId', label: 'Message', control: 'message' },
+					{ id: 'endpointId', label: 'Topic', control: 'endpoint', manual: { label: 'Enter manually', placeholder: 'Topic name' } },
+				],
+				listOutputMessages: () => [{ id: 'geometry_msgs/msg/PoseStamped', label: 'PoseStamped' }],
+				allowsDiscovery: () => true,
+				discoverEndpoints() { discoveryCalls++; return new Promise(() => {}); },
+				createManualEndpoint(adapterId, values, endpointType, guiType, messageType, address) {
+					const ns = values.namespace.replace(/^\/+|\/+$/g, '');
+					return { id: address, endpoint: { topic: `/${ns}/${address}`, nativeMessageType: messageType } };
+				},
+			};
+			const editor = createEndpointConfiguration({
+				container: document.createElement('div'), endpointService,
+				guiMessageType: 'vizanti/NavigationTarget',
+				configuration: {
+					mode: 'manual',
+					manualAdapterConfiguration: { adapterId: 'ros2', values: { namespace: 'old' } },
+					endpointConfiguration: { endpointMode: 'manual', manualEndpointId: 'goal', outputMessageId: 'geometry_msgs/msg/PoseStamped' },
+				},
+			});
+			await editor.refresh();
+			assert.equal(editor.activeConfiguration.endpoint.topic, '/old/goal');
+			const namespaceInput = created.find(element => element.value === 'old');
+			for (const namespace of ['robot_a', '/robot_a', '/robot_b/']) {
+				namespaceInput.value = namespace;
+				await namespaceInput.listeners.input();
+				const expectedNamespace = namespace.includes('robot_b') ? 'robot_b' : 'robot_a';
+				assert.equal(editor.activeConfiguration.endpoint.topic, `/${expectedNamespace}/goal`);
+				assert.equal(editor.activeConfiguration.adapterValues.namespace, namespace);
+			}
+			assert.equal(discoveryCalls, 0);
+		});
+	});
+
 	it('shares one endpoint configuration across Manual and Robot Model modes', async function () {
 		await withDocument(async ({ created, document }) => {
 			let discoveryCalls = 0;
@@ -272,6 +269,15 @@ describe('endpoint configuration editor', function () {
 				adapterId: 'ros2',
 				adapterValues: { namespace: '/alpha', tfFrame: 'base_link' },
 			});
+			const savedEndpoint = configuration.value.endpointConfiguration;
+			await configuration.selectRobotModel(null);
+			assert.equal(configuration.value.mode, 'robotmodel');
+			assert.equal(configuration.value.robotModelId, '');
+			assert.equal(configuration.activeConfiguration, null);
+			assert.deepEqual(configuration.value.endpointConfiguration, savedEndpoint);
+			await configuration.selectRobotModel('robot-alpha');
+			assert.equal(configuration.activeConfiguration.adapterValues.namespace, '/alpha');
+
 		});
 	});
 });

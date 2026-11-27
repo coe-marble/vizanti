@@ -26,6 +26,8 @@ let status = new Status(
 let subscription = undefined;
 
 let pose_array = undefined;
+let lastPathReceivedAt = null;
+let pathExpiryTimer = null;
 
 const text_frameid = document.getElementById("{uniqueID}_frame_text");
 const text_point_count = document.getElementById("{uniqueID}_points_text");
@@ -49,6 +51,37 @@ throttle.addEventListener("input", (event) =>{
 	saveSettings();
 	connect();
 });
+
+const pathTimeout = document.getElementById('{uniqueID}_path_timeout');
+pathTimeout.addEventListener("input", () => {
+	const seconds = Number(pathTimeout.value);
+	if (!Number.isFinite(seconds) || seconds < 0) return;
+	saveSettings();
+	schedulePathExpiry();
+});
+
+function clearPathExpiryTimer() {
+	if (pathExpiryTimer !== null) clearTimeout(pathExpiryTimer);
+	pathExpiryTimer = null;
+}
+
+function schedulePathExpiry() {
+	clearPathExpiryTimer();
+	const seconds = Number(pathTimeout.value);
+	if (lastPathReceivedAt === null || !Number.isFinite(seconds) || seconds <= 0) return;
+	const remainingMs = seconds * 1000 - (performance.now() - lastPathReceivedAt);
+	if (remainingMs > 0) {
+		pathExpiryTimer = setTimeout(schedulePathExpiry, Math.min(remainingMs, 2147483647));
+		return;
+	}
+	pose_array = undefined;
+	lastPathReceivedAt = null;
+	text_frameid.innerText = "Frame: ?";
+	text_point_count.innerText = "Points: 0";
+	text_total_dist.innerText = "Distance: 0 m";
+	drawPath();
+	status.setWarn("Path expired: no new path message received.");
+}
 
 const opacitySlider = document.getElementById('{uniqueID}_opacity');
 const opacityValue = document.getElementById('{uniqueID}_opacity_value');
@@ -77,6 +110,7 @@ if(settings.hasOwnProperty("{uniqueID}")){
 
 	colourpicker.value = loaded_data.color ?? "#54db67";
 	throttle.value = loaded_data.throttle ?? 100;
+	pathTimeout.value = loaded_data.path_timeout_seconds ?? 0;
 }else{
 	saveSettings();
 }
@@ -94,6 +128,7 @@ function saveSettings(){
 		endpoint_configuration: endpointConfiguration,
 		color: colourpicker.value,
 		throttle: throttle.value,
+		path_timeout_seconds: Number(pathTimeout.value),
 		opacity: opacitySlider.value
 	}
 	settings.save();
@@ -151,6 +186,10 @@ async function drawPath(){
 
 function connect(){
 	if (subscription) subscription.unsubscribe();
+	clearPathExpiryTimer();
+	lastPathReceivedAt = null;
+	pose_array = undefined;
+	drawPath();
 	subscription = undefined;
 	const configuration = activeEndpointConfiguration();
 	if (!configuration || !configuration.endpoint) {
@@ -188,6 +227,8 @@ function connect(){
 		}
 
 		pose_array = transformed;
+		lastPathReceivedAt = performance.now();
+		schedulePathExpiry();
 		drawPath();
 		if (hasWarning) status.setWarn("An empty transform frame was treated as the fixed frame.");
 		else status.setOK();

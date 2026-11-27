@@ -1,0 +1,51 @@
+<style>
+  .layout-inspector-panel { position: fixed; inset: 9vh 16px 16px; z-index: 10001; pointer-events: auto; display: grid; grid-template-rows: auto minmax(0, 1fr); background: #10151e; color: #dfe8f5; border: 1px solid #43516a; border-radius: 9px; box-shadow: 0 12px 32px #0008; isolation: isolate; }
+  .layout-inspector-panel[hidden] { display: none; }
+  .layout-inspector-panel-header { display: flex; align-items: center; gap: 10px; padding: 7px 14px; border-bottom: 1px solid #303e54; }
+  .layout-inspector-panel-header strong { flex: 1; }
+  .layout-inspector-panel-header button { margin: 0; padding: 5px 10px; }
+  .layout-inspector-graph { min-height: 0; overflow: auto; color: #dfe8f5; background: #10151e; font-family: system-ui, sans-serif; }
+  .layout-inspector-graph * { box-sizing: border-box; }
+  .layout-inspector-graph header { padding: 14px 20px; display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
+  .layout-inspector-graph h1 { font-size: 19px; margin: 0 0 5px; }
+  .layout-inspector-graph p { color: #9faec3; margin: 0; line-height: 1.5; }
+  .layout-inspector-graph input, .layout-inspector-graph button { background: #1c2636; color: inherit; border: 1px solid #43516a; padding: 8px 12px; border-radius: 6px; }
+  .layout-inspector-graph input { min-width: 230px; }
+  .layout-inspector-graph button { cursor: pointer; }
+  .layout-inspector-graph main { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 18px; padding: 16px; }
+  .layout-inspector-graph aside { position: sticky; top: 12px; align-self: start; padding: 14px; background: #17202e; border: 1px solid #303e54; border-radius: 8px; }
+  .layout-inspector-graph aside h2 { font-size: 16px; margin-top: 0; }
+  .layout-inspector-graph pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #c3d4ed; font-size: 12px; }
+  .layout-inspector-graph .panel { margin-bottom: 18px; border: 1px solid #303e54; border-radius: 9px; overflow: hidden; }
+  .layout-inspector-graph .panel-header { padding: 12px 14px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; background: #17202e; }
+  .layout-inspector-graph .publisher-status { color: #99acc5; font-size: 12px; flex: 1; }
+  .layout-inspector-graph .waiting { padding: 35px; color: #9faec3; }
+  .layout-inspector-graph .graph { width: 100%; display: block; touch-action: none; background: #111923; }
+  .layout-inspector-graph .node { height: 100%; border: 1px solid #496079; border-left: 4px solid #6bbcff; border-radius: 7px; background: #1c2839; padding: 12px; font-size: 13px; }
+  .layout-inspector-graph .node.goal { border-left-color: #c89bff; }
+  .layout-inspector-graph .node.controller { border-left-color: #5ad3bb; }
+  .layout-inspector-graph .node.command { border-left-color: #ffba7a; }
+  .layout-inspector-graph .node.mapping { border: 1px dashed #76869e; color: #a9b6ca; }
+  .layout-inspector-graph .node-title { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .layout-inspector-graph .node-subtitle { color: #9faec3; font-size: 11px; margin: 5px 0 8px; }
+  .layout-inspector-graph .group-title { color: #a6bfdc; font-size: 11px; height: 26px; padding-top: 8px; text-transform: uppercase; }
+  .layout-inspector-graph .field { display: flex; gap: 7px; align-items: center; height: 23px; border-radius: 3px; cursor: pointer; }
+  .layout-inspector-graph .field:hover { background: #354863; }
+  .layout-inspector-graph .field-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .layout-inspector-graph .field-value { color: #b3defc; font-family: monospace; font-size: 11px; white-space: nowrap; }
+  .layout-inspector-graph .sample-status { color: #8ba4bf; font-size: 10px; margin-top: 10px; }
+  .layout-inspector-graph .stale .field-value, .layout-inspector-graph .stale .sample-status { color: #f3b56c; }
+  .layout-inspector-graph .legend { padding: 0 20px 12px; font-size: 12px; color: #9faec3; }
+  .layout-inspector-graph .legend span { margin-right: 18px; }
+  .layout-inspector-graph .state-color { color: #6bbcff; }
+  .layout-inspector-graph .goal-color { color: #c89bff; }
+  @media (max-width: 900px) { .layout-inspector-graph main { grid-template-columns: 1fr; } .layout-inspector-graph aside { position: static; } }
+</style>
+<section id="{uniqueID}_panel" class="layout-inspector-panel" aria-label="Layout Inspector">
+    <div class="layout-inspector-panel-header">
+        <strong>Live layout graph</strong>
+        <button id="{uniqueID}_configure">Configure</button>
+        <button id="{uniqueID}_close" aria-label="Hide layout graph">Close</button>
+    </div>
+    <div id="{uniqueID}_graph"></div>
+</section>

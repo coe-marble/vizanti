@@ -1,6 +1,7 @@
 import assert from 'assert';
 const listeners = new Map();
 const icons = new Set();
+const documentListeners = new Map();
 
 globalThis.window = {
 	dispatchEvent(event) {
@@ -24,6 +25,7 @@ globalThis.Event = class Event {
 	}
 };
 globalThis.document = {
+	addEventListener(type, listener) { documentListeners.set(type, listener); },
 	getElementById(id) {
 		return icons.has(id) ? { id } : null;
 	},
@@ -62,6 +64,14 @@ globalThis.document = {
 	selectVehicle({ id: 'vehicle_a_imc', name: 'Alpha IMC', namespace: '/a', protocol: 'imc', connectionId: 'auv_01_imc' });
 	assert.equal(getSelectedVehicle().connectionId, 'auv_01_imc');
 
+	const menuTarget = { closest: selector => selector === '[data-preserve-vehicle-selection]' ? {} : null };
+	for (const type of ['mousedown', 'touchstart']) {
+		documentListeners.get(type)({ target: menuTarget, button: 0 });
+		assert.equal(getSelectedVehicle().id, 'vehicle_a_imc');
+	}
+	documentListeners.get('mousedown')({ target: { closest: () => null }, button: 0 });
+	assert.equal(getSelectedVehicle(), null);
+	assert.equal(selection, null);
 	clearSelectedVehicle();
 	assert.equal(getSelectedVehicle(), null);
 	assert.throws(() => registerVehicle({ id: 'vehicle_c', name: 'Charlie' }), TypeError);

@@ -38,7 +38,9 @@ export function registerVehicle(vehicle) {
 	}
 
 	registeredVehicles.set(vehicle.id, Object.freeze({ ...vehicle }));
-	window.dispatchEvent(new Event("vehicle_registry_changed"));
+	window.dispatchEvent(new CustomEvent("vehicle_registry_changed", {
+		detail: registeredVehicles.get(vehicle.id),
+	}));
 }
 
 export function getRegisteredVehicles() {
@@ -53,16 +55,29 @@ export function getRegisteredVehicles() {
 	);
 }
 
-function clearOnMapInteraction(event) {
-	if (event.type === "mousedown" && event.button !== 0) {
+function isRobotModelIcon(target) {
+	return [...registeredVehicles.keys()].some((id) =>
+		target && typeof target.closest === "function" && target.closest(`#${id}_icon`));
+}
+
+function clearOnAppInteraction(event) {
+	const map = document.getElementById("view_container");
+	const inMap = map && event.target && map.contains(event.target);
+	if (inMap && event.button === 2) {
 		return;
 	}
-
+	// Choosing a destination command belongs to the current robot interaction.
+	if (event.target && typeof event.target.closest === "function"
+		&& event.target.closest("[data-preserve-vehicle-selection]")) {
+		return;
+	}
+	if (isRobotModelIcon(event.target)) {
+		return;
+	}
 	clearSelectedVehicle();
 }
 
-const viewContainer = document.getElementById("view_container");
-if (viewContainer) {
-	viewContainer.addEventListener("mousedown", clearOnMapInteraction);
-	viewContainer.addEventListener("touchstart", clearOnMapInteraction, { passive: true });
+if (typeof document !== "undefined") {
+	document.addEventListener("mousedown", clearOnAppInteraction, true);
+	document.addEventListener("touchstart", clearOnAppInteraction, true);
 }

@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "mocha --config mocha.config.json",
-    "test:plugins": "mocha --config mocha.config.json test/templates/test_*.mjs"
+    "test:plugins": "mocha --config mocha.config.json test/templates/test_*.mjs",
+    "test:satellite": "mocha --no-config test/templates/test_satelite.mjs test/templates/test_satelite_configuration.mjs test/templates/test_endpoint_configuration_editor.mjs"
   },
   "devDependencies": {
     "mocha": "^8.4.0"

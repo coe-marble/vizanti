@@ -4,7 +4,18 @@
 		<p id="{uniqueID}_status" class="status">Status: Ok.</p>
 		<hr class="dark_hr"/>
 
-		<div id="{uniqueID}_endpoint_configuration"></div>
+		<label for="{uniqueID}_navigate_through_poses">
+			Send directly to Nav2 NavigateThroughPoses:
+		</label>
+		<input type="checkbox" id="{uniqueID}_navigate_through_poses">
+
+		<p class="comment">
+			Disabled publishes a Path topic. Enabled sends this route as one
+			NavigateThroughPoses action goal.
+		</p>
+
+		<div id="{uniqueID}_topic_endpoint_configuration"></div>
+		<div id="{uniqueID}_action_endpoint_configuration" hidden></div>
 
 		<div class="spacer"></div>
 
@@ -20,7 +31,7 @@
 			<option value="base_link">base_link</option>
 		</select>
 
-		<p style="color: #b4b4b4;">Defines a sequence of poses and publishes them through a Path endpoint.</p>
+		<p style="color: #b4b4b4;">Defines a sequence of poses for a Path topic or a Nav2 action goal.</p>
 
 		<p><strong>X/Y Axis:</strong> Edit horizontal positions.</p>
 		<ul>

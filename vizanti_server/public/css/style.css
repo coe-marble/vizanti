@@ -1340,3 +1340,35 @@ li {
     50% { opacity: 0.7; }
     100% { opacity: 1; }
 }
+
+/* Satellite destination controls share a single visual and semantic group. */
+.satelite-goto-settings {
+  min-width: 0;
+  margin: 20px 0;
+  padding: 12px 14px;
+  border: 1px solid #8295a9;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.satelite-goto-settings > legend {
+  padding: 0 7px;
+  font-weight: bold;
+}
+
+.satelite-goto-settings > .comment {
+  margin-top: 0;
+  margin-bottom: 12px;
+}
+
+.satelite-goto-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.satelite-goto-option input[type="checkbox"] {
+  flex-shrink: 0;
+  margin: 0;
+}

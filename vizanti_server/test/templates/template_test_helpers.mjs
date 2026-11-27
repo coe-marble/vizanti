@@ -17,6 +17,7 @@ const behaviorContracts = {
 	gridcells: ['endpointService.subscribe', 'createEndpointConfiguration'],
 	initialpose: ['endpointService.publish', 'createEndpointConfiguration'],
 	inspector: ['endpointService.subscribeRaw', 'createRawTopicConfiguration'],
+	layoutinspector: ['endpointService.subscribeRaw', 'createAdapterConfigurationEditor'],
 	map: ['endpointService.subscribe', 'createEndpointConfiguration'],
 	markerarray: ['endpointService.subscribe', 'createEndpointConfiguration'],
 	navball: ['endpointService.subscribe', 'createEndpointConfiguration'],

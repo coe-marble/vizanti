@@ -70,6 +70,42 @@ describe('ROS2 adapter', function () {
 		return { adapter, localRos2Instance, topics, services, serverApiCalls, tf };
 	}
 
+	it('offers and publishes all three navigation target formats', function () {
+		const { adapter, localRos2Instance, topics } = arrange();
+		const choices = adapter.listOutputMessages(GUI_MESSAGE_TYPE.NAVIGATION_TARGET);
+		assert.deepEqual(Array.from(choices, choice => choice.id), [
+			'sensor_msgs/msg/NavSatFix', 'geometry_msgs/msg/Pose', 'geometry_msgs/msg/PoseStamped',
+		]);
+		const pose = { frameId: 'map', stamp: { sec: 1, nanosec: 0 }, position: { x: 2, y: 3, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } };
+		const fix = { frameId: 'earth', stamp: pose.stamp, latitude: 45, longitude: 16, altitude: 120, status: 0, service: 0, positionCovariance: Array(9).fill(0), positionCovarianceType: 0 };
+		for (const choice of choices) {
+			const created = adapter.createManualEndpoint(localRos2Instance, {}, 'topic', GUI_MESSAGE_TYPE.NAVIGATION_TARGET, choice.id, '/destination', {});
+			adapter.publish(localRos2Instance, {}, created.endpoint, choice.id, { type: GUI_MESSAGE_TYPE.NAVIGATION_TARGET, pose, fix });
+			const topic = topics[topics.length - 1];
+			const message = JSON.parse(JSON.stringify(topic.message));
+			assert.equal(topic.options.messageType, choice.id);
+			if (choice.id === 'sensor_msgs/msg/NavSatFix') {
+				assert.equal(message.latitude, 45);
+				assert.equal(message.longitude, 16);
+				assert.equal(message.header.frame_id, 'earth');
+			} else if (choice.id === 'geometry_msgs/msg/Pose') {
+				assert.deepEqual(message, { position: pose.position, orientation: pose.orientation });
+			} else {
+				assert.equal(message.header.frame_id, 'map');
+				assert.deepEqual(message.pose.position, pose.position);
+			}
+		}
+	});
+
+	it('filters destination topics by the selected Message format', async function () {
+		const types = ['geometry_msgs/msg/Pose', 'geometry_msgs/msg/PoseStamped', 'sensor_msgs/msg/NavSatFix'];
+		const { adapter, localRos2Instance } = arrange({ topics: ['/pose', '/stamped', '/fix'], types });
+		for (let index = 0; index < types.length; index++) {
+			const choices = await adapter.discoverEndpoints(localRos2Instance, {}, 'topic', GUI_MESSAGE_TYPE.NAVIGATION_TARGET, types[index], {});
+			assert.deepEqual(Array.from(choices, choice => choice.id), [['/pose'], ['/stamped'], ['/fix']][index]);
+		}
+	});
+
 	it('declares namespace and TF frame as its configuration fields', function () {
 		const { adapter } = arrange();
 		assert.deepEqual(
@@ -200,6 +236,24 @@ describe('ROS2 adapter', function () {
 			label: 'depth_target',
 			endpoint: { topic: '/alpha/depth_target', nativeMessageType: 'std_msgs/msg/Float64' },
 		});
+	});
+
+	it('accepts namespaces with or without a leading slash for manual topics, services and actions', function () {
+		const { adapter, localRos2Instance } = arrange();
+		for (const namespace of ['alpha', '/alpha', ' /alpha/ ', '///alpha///']) {
+			const topic = adapter.createManualEndpoint(localRos2Instance, { namespace }, 'topic', GUI_MESSAGE_TYPE.FLOAT, 'std_msgs/msg/Float64', 'goal', {});
+			assert.equal(topic.endpoint.topic, '/alpha/goal');
+			const service = adapter.createManualEndpoint(localRos2Instance, { namespace }, 'service', undefined, '', 'reset', { serviceType: 'std_srvs/srv/Trigger' });
+			assert.equal(service.endpoint.service, '/alpha/reset');
+			const action = adapter.createManualEndpoint(localRos2Instance, { namespace }, 'action', undefined, '', 'navigate_to_pose', { actionType: 'nav2_msgs/action/NavigateToPose' });
+			assert.equal(action.endpoint.action, '/alpha/navigate_to_pose');
+			const slashAction = adapter.createManualEndpoint(localRos2Instance, { namespace }, 'action', undefined, '', '/navigate_to_pose', { actionType: 'nav2_msgs/action/NavigateToPose' });
+			assert.equal(slashAction.endpoint.action, '/alpha/navigate_to_pose');
+			const qualifiedAction = adapter.createManualEndpoint(localRos2Instance, { namespace }, 'action', undefined, '', '/other/navigate_to_pose', { actionType: 'nav2_msgs/action/NavigateToPose' });
+			assert.equal(qualifiedAction.endpoint.action, '/other/navigate_to_pose');
+			const absolute = adapter.createManualEndpoint(localRos2Instance, { namespace }, 'topic', GUI_MESSAGE_TYPE.FLOAT, 'std_msgs/msg/Float64', '/global/goal', {});
+			assert.equal(absolute.endpoint.topic, '/global/goal');
+		}
 	});
 
 	it('turns a manually entered service into a concrete ROS endpoint', function () {

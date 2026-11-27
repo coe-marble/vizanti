@@ -49,7 +49,7 @@ export function createAdapterConfigurationEditor({
 					...value,
 					values: { ...value.values, [field.id]: input.value },
 				};
-				onChange(value);
+				return onChange(value);
 			});
 			addField(`${field.label}:`, input, fieldsContainer);
 		}

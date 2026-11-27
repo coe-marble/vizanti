@@ -7,6 +7,7 @@ export const GUI_MESSAGE_TYPE = Object.freeze({
 	INT32: "vizanti/Int32",
 	BOOL: "vizanti/Bool",
 	POSE: "vizanti/Pose",
+	NAVIGATION_TARGET: "vizanti/NavigationTarget",
 	POSE_STAMPED: "vizanti/PoseStamped",
 	POSE_WITH_COVARIANCE: "vizanti/PoseWithCovariance",
 	IMAGE: "vizanti/Image",
@@ -427,4 +428,14 @@ export function createImu({ frameId, stamp, orientation, angularVelocity, linear
 		angularVelocity: Object.freeze({ ...angularVelocity }),
 		linearAcceleration: Object.freeze({ ...linearAcceleration }),
 	});
+}
+
+// A destination provides both map and geodetic coordinates; the adapter's
+// selected output message determines which representation is published.
+export function createNavigationTarget({ pose, fix }) {
+	if (!pose || pose.type !== GUI_MESSAGE_TYPE.POSE
+		|| !fix || fix.type !== GUI_MESSAGE_TYPE.NAV_SAT_FIX) {
+		throw new TypeError("vizanti/NavigationTarget requires a Pose and NavSatFix.");
+	}
+	return Object.freeze({ type: GUI_MESSAGE_TYPE.NAVIGATION_TARGET, pose, fix });
 }

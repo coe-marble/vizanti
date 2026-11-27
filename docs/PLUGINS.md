@@ -57,8 +57,31 @@ discovery and conversion rules live in
 | Add Widgets | ROS topic discovery | Lists plugin types and creates widgets; its topic view groups available widgets by discovered ROS topic type. | No |
 | Folder | None | Groups taskbar widgets into a folder. | No |
 | Global Settings | Browser persistence and TF/view settings | Selects global settings and imports, exports, or resets dashboard state. | No |
+| Layout Inspector | `rpp_ros_interfaces/msg/ControlLayout` and sibling `NumericSample` topics | Graphs multiple layouts with live state/command values, field details, and stale-data indicators. | No; it has its own adapter configuration |
 | Speedometer | TF transforms | Calculates speed from frame motion and displays current, minimum, and maximum values in selected units. | No |
 | Topic Inspector | Any discovered ROS topic | Displays publisher/subscriber metadata and raw message contents for debugging. | No; it has its own endpoint configuration |
+
+## Layout Inspector
+
+Choose **Add Widgets → Layout Inspector**, then **Configure** in the graph panel.
+Select an adapter connection and add discovered layout topics, or enter fully
+qualified topic names, one per line. Press **Apply**. Each widget retains its own
+configuration in the dashboard and can inspect several layout publishers.
+
+For `/control_script/layout`, live values come from `/control_script/state` and
+`/control_script/command`. Layout messages redraw the graph only when descriptions
+change; live values refresh every 0.5 seconds. Invalid values are marked invalid;
+old samples are marked stale using the configurable receipt-age threshold.
+The graph retains the last layout when its publisher disconnects. Search fields,
+resources, or component names; scroll to zoom, drag the background to pan, and click
+fields for frames, shapes, offsets, timestamps, and controller horizon details.
+
+Solid edges show compatible field descriptions within a layout. They do not claim
+runtime routing. Dashed edges identify unreported actuation mapping; allocator
+identities, cascade internals, and live controller/reference values are absent
+from the current `ControlLayout` message. Retained-layout delivery uses rosbridge's
+QoS selection: start publishers before subscribing, or press Apply after they start.
+No separate Python process or HTTP server is needed.
 
 ## Robot Model endpoint workflow
 

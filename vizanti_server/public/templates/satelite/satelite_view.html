@@ -1,8 +1,7 @@
 <canvas id="{uniqueID}_canvas" style="z-index: -5;"></canvas>
 <img id="{uniqueID}_map_pointer" class="map-pointer" src="assets/location_pin.svg"
     style="display: none; position: absolute; z-index: 1000; width: 32px; height: 32px; pointer-events: none;">
-<div id="{uniqueID}_context_menu" class="context-menu">
-  <div id="{uniqueID}_goto_point_action" class="menu-item" onclick="handleContextMenuAction(event, 'goto_point')">GoTo Point</div>
-  <!-- <hr class="menu-divider"> -->
-  <!-- <div class="menu-item delete" onclick="handleContextMenuAction('delete')">Delete</div> -->
+<div id="{uniqueID}_context_menu" class="context-menu" data-preserve-vehicle-selection>
+  <div id="{uniqueID}_goto_point_action" class="menu-item">GoTo Point</div>
+  <div id="{uniqueID}_stop_goto_point_action" class="menu-item menu-item-disabled" aria-disabled="true">Stop</div>
 </div>

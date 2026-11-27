@@ -14,8 +14,12 @@ let tf = endpointService.getTf();
 let settings = persistentModule.settings;
 let Status = StatusModule.Status;
 
-let endpointConfiguration = null;
-let endpointConfigurationEditor;
+let topicEndpointConfiguration = null;
+let actionEndpointConfiguration = null;
+let topicEndpointConfigurationEditor;
+let actionEndpointConfigurationEditor;
+let useNavigateThroughPoses = false;
+let activeNavigateThroughPosesAction = null;
 const endpointMessageType = guiMessages.GUI_MESSAGE_TYPE.PATH;
 let status = new Status(
 	document.getElementById("{uniqueID}_icon"),
@@ -35,6 +39,15 @@ const dropdown = document.getElementById("{uniqueID}_dropdown");
 const buttontext = document.getElementById("{uniqueID}_buttontext");
 const margin = document.getElementById("{uniqueID}_margin");
 const startCheckbox = document.getElementById('{uniqueID}_startclosest');
+const navigateThroughPosesCheckbox = document.getElementById(
+	"{uniqueID}_navigate_through_poses"
+);
+const topicEndpointConfigurationContainer = document.getElementById(
+	"{uniqueID}_topic_endpoint_configuration"
+);
+const actionEndpointConfigurationContainer = document.getElementById(
+	"{uniqueID}_action_endpoint_configuration"
+);
 
 const flipButton = document.getElementById("{uniqueID}_flip");
 const zSetButton = document.getElementById("{uniqueID}_z_set");
@@ -174,10 +187,37 @@ function legacyEndpointConfiguration(topic) {
 	};
 }
 
+function defaultNavigateThroughPosesActionConfiguration() {
+	return {
+		mode: "manual",
+		robotModelId: "",
+		manualAdapterConfiguration: {
+			adapterId: "ros2",
+			values: {
+				namespace: "",
+				tfFrame: "base_link",
+			},
+		},
+		endpointConfiguration: {
+			endpointValues: {
+				actionType: "nav2_msgs/action/NavigateThroughPoses",
+			},
+			endpointId: "navigate_through_poses",
+			manualEndpointId: "navigate_through_poses",
+			endpoint: null,
+			endpointMode: "manual",
+		},
+	};
+}
+
 if(settings.hasOwnProperty("{uniqueID}")){
 	const loaded_data  = settings["{uniqueID}"];
-	endpointConfiguration = loaded_data.endpoint_configuration
+	topicEndpointConfiguration = loaded_data.topic_endpoint_configuration
+		?? loaded_data.endpoint_configuration
 		?? legacyEndpointConfiguration(loaded_data.topic);
+	actionEndpointConfiguration = loaded_data.navigate_through_poses_endpoint_configuration
+		?? defaultNavigateThroughPosesActionConfiguration();
+	useNavigateThroughPoses = loaded_data.use_navigate_through_poses ?? false;
 	points = loaded_data.points;
 	fixed_frame = loaded_data.fixed_frame ?? tf.fixed_frame;
 	base_link_frame = loaded_data.base_link_frame ?? "base_link";
@@ -191,12 +231,19 @@ if(settings.hasOwnProperty("{uniqueID}")){
 	}
 
 }else{
+	topicEndpointConfiguration = legacyEndpointConfiguration("");
+	actionEndpointConfiguration = defaultNavigateThroughPosesActionConfiguration();
 	saveSettings();
 }
 
 function saveSettings(){
 	settings["{uniqueID}"] = {
-		endpoint_configuration: endpointConfiguration,
+		// Keep the legacy key so saved widgets remain compatible with older
+		// Vizanti clients that only publish Path topics.
+		endpoint_configuration: topicEndpointConfiguration,
+		topic_endpoint_configuration: topicEndpointConfiguration,
+		navigate_through_poses_endpoint_configuration: actionEndpointConfiguration,
+		use_navigate_through_poses: useNavigateThroughPoses,
 		fixed_frame: fixed_frame,
 		base_link_frame: base_link_frame,
 		points: points,
@@ -208,13 +255,28 @@ function saveSettings(){
 
 
 function getPublishTopic() {
-	const configuration = endpointConfigurationEditor
-		? endpointConfigurationEditor.activeConfiguration : null;
+	const configuration = topicEndpointConfigurationEditor
+		? topicEndpointConfigurationEditor.activeConfiguration : null;
 	if (!configuration || !configuration.endpoint) {
 		status.setError("No path endpoint configured.");
 		return null;
 	}
 	return configuration;
+}
+
+function getNavigateThroughPosesAction() {
+	const configuration = actionEndpointConfigurationEditor
+		? actionEndpointConfigurationEditor.activeConfiguration : null;
+	if (!configuration || !configuration.endpoint) {
+		status.setError("No NavigateThroughPoses action configured.");
+		return null;
+	}
+	return configuration;
+}
+
+function updateEndpointConfigurationVisibility() {
+	topicEndpointConfigurationContainer.hidden = useNavigateThroughPoses;
+	actionEndpointConfigurationContainer.hidden = !useNavigateThroughPoses;
 }
 
 // Message sending
@@ -244,6 +306,15 @@ function getPose(x, y, z, quat){
 }
 
 async function sendMessage(pointlist){
+	if (useNavigateThroughPoses) {
+		if (pointlist.length === 0) {
+			await cancelNavigateThroughPoses();
+		} else {
+			await sendNavigateThroughPoses(pointlist);
+		}
+		return;
+	}
+
 	const configuration = getPublishTopic();
 	if (!configuration) {
 		return;
@@ -294,6 +365,107 @@ async function sendMessage(pointlist){
 
 	setMode("IDLE");
 	closeModal("{uniqueID}_modal");
+}
+
+function navigateThroughPosesGoal(pointlist) {
+	const timeStamp = getStamp();
+	const poses = pointlist.map((point, index) => {
+		let yaw = 0.0;
+		if (pointlist.length > 1) {
+			const nextPoint = pointlist[Math.min(index + 1, pointlist.length - 1)];
+			const previousPoint = pointlist[Math.max(index - 1, 0)];
+			yaw = Math.atan2(
+				nextPoint.y - previousPoint.y,
+				nextPoint.x - previousPoint.x,
+			);
+		}
+		const orientation = Quaternion.fromEuler(yaw, 0, 0, 'ZXY');
+		return {
+			header: {
+				frame_id: fixed_frame,
+				stamp: timeStamp,
+			},
+			pose: {
+				position: { x: point.x, y: point.y, z: point.z },
+				orientation,
+			},
+		};
+	});
+	return {
+		poses: {
+			header: { frame_id: fixed_frame, stamp: timeStamp },
+			goals: poses,
+		},
+		behavior_tree: "",
+	};
+}
+
+async function sendNavigateThroughPoses(pointlist) {
+	const configuration = getNavigateThroughPosesAction();
+	if (!configuration) {
+		return;
+	}
+
+	try {
+		if (activeNavigateThroughPosesAction !== null) {
+			const previousAction = activeNavigateThroughPosesAction;
+			await previousAction.cancel();
+			if (activeNavigateThroughPosesAction === previousAction) {
+				activeNavigateThroughPosesAction = null;
+			}
+		}
+
+		const action = await endpointService.runAction(
+			configuration,
+			navigateThroughPosesGoal(pointlist),
+			{
+				onGoalAccepted() {
+					status.setOK("NavigateThroughPoses mission accepted.");
+				},
+			},
+		);
+		activeNavigateThroughPosesAction = action;
+		void action.result.then(result => {
+			if (activeNavigateThroughPosesAction !== action) {
+				return;
+			}
+			activeNavigateThroughPosesAction = null;
+			if (result.status === 4) {
+				status.setOK("NavigateThroughPoses mission completed.");
+			} else {
+				status.setError(
+					`NavigateThroughPoses ended with action status ${result.status}.`,
+				);
+			}
+		}).catch(error => {
+			if (activeNavigateThroughPosesAction === action) {
+				activeNavigateThroughPosesAction = null;
+				status.setError(`NavigateThroughPoses failed: ${error.message}`);
+			}
+		});
+		setMode("IDLE");
+		closeModal("{uniqueID}_modal");
+	} catch (error) {
+		status.setError(`Could not start NavigateThroughPoses: ${error.message}`);
+	}
+}
+
+async function cancelNavigateThroughPoses() {
+	if (activeNavigateThroughPosesAction === null) {
+		status.setOK("No NavigateThroughPoses mission is active.");
+		return;
+	}
+
+	try {
+		const action = activeNavigateThroughPosesAction;
+		await action.cancel();
+		if (activeNavigateThroughPosesAction === action) {
+			activeNavigateThroughPosesAction = null;
+		}
+		status.setOK("Cancelling NavigateThroughPoses mission.");
+	} catch (error) {
+		status.setError(`Could not cancel NavigateThroughPoses: ${error.message}`);
+	}
 }
 
 const canvas = document.getElementById('{uniqueID}_canvas');
@@ -1078,19 +1250,34 @@ function refreshFrames(){
 	}
 }
 
-endpointConfigurationEditor = createEndpointConfiguration({
-	container: document.getElementById("{uniqueID}_endpoint_configuration"),
+topicEndpointConfigurationEditor = createEndpointConfiguration({
+	container: topicEndpointConfigurationContainer,
 	endpointService,
 	guiMessageType: endpointMessageType,
 	endpointType: "topic",
-	configuration: endpointConfiguration,
+	configuration: topicEndpointConfiguration,
 	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
 	onChange(configuration) {
-		endpointConfiguration = configuration;
+		topicEndpointConfiguration = configuration;
 		saveSettings();
 	},
 });
-endpointConfigurationEditor.refresh();
+actionEndpointConfigurationEditor = createEndpointConfiguration({
+	container: actionEndpointConfigurationContainer,
+	endpointService,
+	guiMessageType: endpointMessageType,
+	endpointType: "action",
+	configuration: actionEndpointConfiguration,
+	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
+	onChange(configuration) {
+		actionEndpointConfiguration = configuration;
+		saveSettings();
+	},
+});
+topicEndpointConfigurationEditor.refresh();
+actionEndpointConfigurationEditor.refresh();
+navigateThroughPosesCheckbox.checked = useNavigateThroughPoses;
+updateEndpointConfigurationVisibility();
 refreshFrames();
 
 //dropdown stuff
@@ -1147,14 +1334,14 @@ const stopButton = document.getElementById("{uniqueID}_stop");
 
 drop_start.addEventListener("click", (event) => {
 	if(startCheckbox.checked)
-		sendMessage(points.slice(getStartIndex()))
+		void sendMessage(points.slice(getStartIndex()))
 	else
-		sendMessage(points)
+		void sendMessage(points)
 	dropdown_visibility(false);
 });
 
 drop_stop.addEventListener("click", (event) => {
-	sendMessage([]);
+	void sendMessage([]);
 	dropdown_visibility(false);
 });
 
@@ -1172,6 +1359,12 @@ drop_config.addEventListener("click", (event) => {
 	refreshFrames();
 	openModal("{uniqueID}_modal");
 	dropdown_visibility(false);
+});
+
+navigateThroughPosesCheckbox.addEventListener("change", () => {
+	useNavigateThroughPoses = navigateThroughPosesCheckbox.checked;
+	updateEndpointConfigurationVisibility();
+	saveSettings();
 });
 
 resizeScreen();
