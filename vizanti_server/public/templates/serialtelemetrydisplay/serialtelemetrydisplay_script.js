@@ -20,31 +20,37 @@ const rpmOffsetInput = document.getElementById("{uniqueID}_rpm_offset");
 const showPanelInput = document.getElementById("{uniqueID}_show_panel");
 const dragHandle = document.getElementById("{uniqueID}_drag");
 const resizeHandle = document.getElementById("{uniqueID}_resize");
-const gearNames = ["Slow", "Medium", "Fast", "Invalid"];
+const idleThrust = 30;
+const fullThrust = 300;
+const idleRpm = 1700;
+const fullRpm = 8500;
+const defaultRpmSlope = (fullRpm - idleRpm) / (fullThrust - idleThrust);
+const defaultRpmOffset = idleRpm - idleThrust * defaultRpmSlope;
 const feedbackTimeoutMs = 2000;
 const numberFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
 let configuration = {
 	topic: getTopic(widgetId) || "/jetski/driver/feedback",
 	delimiter: ",",
-	rpmSlope: null,
-	rpmOffset: null,
+	// This calibration uses T. Earlier settings calibrated the TC command value.
+	thrustRpmSlope: defaultRpmSlope,
+	thrustRpmOffset: defaultRpmOffset,
 	showPanel: true,
 	...settings[widgetId],
 };
 let subscription = null;
 let subscriptionGeneration = 0;
 let latestFeedback = null;
-let feedbackIsStale = false;
-let staleTimer;
+let feedbackTimedOut = false;
+let feedbackTimer;
 let subscriptionError = "";
 let visibleState = "";
 let gesture = null;
 
 topicInput.value = configuration.topic;
 delimiterInput.value = configuration.delimiter;
-rpmSlopeInput.value = configuration.rpmSlope ?? "";
-rpmOffsetInput.value = configuration.rpmOffset ?? "";
+rpmSlopeInput.value = configuration.thrustRpmSlope;
+rpmOffsetInput.value = configuration.thrustRpmOffset;
 showPanelInput.checked = configuration.showPanel;
 
 function saveSettings() {
@@ -117,14 +123,16 @@ function parseFeedback(data, delimiter) {
 	const fields = data.split(delimiter).filter(field => field !== "");
 	if (fields[0] !== "F" || fields[1] !== "SET" || fields[16] !== "T") return null;
 
-	// Older feedback frames end at the limit switches and omit TC and TM.
-	if (fields.length === 21) return { thrust: null, gear: null };
-	if (fields[29] !== "TM" || fields[31] !== "TC") return null;
+	const thrust = Number(fields[17]);
+	if (!Number.isSafeInteger(thrust)) return null;
 
-	const mode = Number(fields[30]);
-	const thrust = Number(fields[32]);
-	if (!Number.isInteger(mode) || !gearNames[mode] || !Number.isSafeInteger(thrust)) return null;
-	return { thrust, gear: gearNames[mode] };
+	const joystickIndex = fields.indexOf("JOY", 21);
+	// The gear switch is the third of the four states after JOY.
+	const gearState = joystickIndex >= 0 && fields.length >= joystickIndex + 5
+		? Number(fields[joystickIndex + 3]) : NaN;
+	const gear = Number.isInteger(gearState) && gearState >= 0 && gearState <= 2
+		? gearState + 1 : null;
+	return { thrust, gear };
 }
 
 function updateStatus(level, message) {
@@ -137,34 +145,44 @@ function updateStatus(level, message) {
 
 function renderTelemetry() {
 	panel.hidden = !configuration.showPanel;
-	const feedback = feedbackIsStale ? null : latestFeedback;
-	const thrust = feedback?.thrust;
-	const { rpmSlope, rpmOffset } = configuration;
-	const calibrated = Number.isFinite(rpmSlope) && Number.isFinite(rpmOffset);
-	const rpm = Number.isFinite(thrust) && calibrated ? thrust * rpmSlope + rpmOffset : null;
+	const feedback = latestFeedback;
+	const { thrustRpmSlope, thrustRpmOffset } = configuration;
+	// The firmware uses the sign of T for direction. The scale uses its magnitude.
+	const thrust = feedback ? Math.min(fullThrust, Math.max(idleThrust, Math.abs(feedback.thrust))) : null;
+	const thrustPercent = thrust === null ? null : 100 * (thrust - idleThrust) / (fullThrust - idleThrust);
+	const rpm = thrust === null ? null : thrust * thrustRpmSlope + thrustRpmOffset;
 
-	thrustValue.textContent = Number.isFinite(thrust) ? numberFormat.format(thrust) : "—";
+	thrustValue.textContent = thrustPercent === null ? "—" : `${numberFormat.format(thrustPercent)}%`;
 	rpmValue.textContent = Number.isFinite(rpm) ? numberFormat.format(rpm) : "—";
 	gearValue.textContent = feedback?.gear ?? "—";
 	if (subscriptionError) updateStatus("setError", subscriptionError);
-	else if (feedbackIsStale) updateStatus("setWarn", "Feedback stale");
+	else if (feedbackTimedOut) updateStatus("setWarn", "No serial feedback");
 	else if (!feedback) updateStatus("setWarn", "Waiting for feedback");
-	else if (thrust === null) updateStatus("setWarn", "Feedback has no thrust command or gear");
-	else if (!calibrated) updateStatus("setOK", "Live · RPM calibration required");
+	else if (feedback.gear === null) updateStatus("setWarn", "Live · Gear unavailable");
 	else updateStatus("setOK", "Live");
 }
 
 function disconnectFeedback() {
 	subscriptionGeneration += 1;
-	window.clearTimeout(staleTimer);
+	window.clearTimeout(feedbackTimer);
 	subscription?.unsubscribe();
 	subscription = null;
+}
+
+function startFeedbackTimeout(generation) {
+	window.clearTimeout(feedbackTimer);
+	feedbackTimer = window.setTimeout(() => {
+		if (generation !== subscriptionGeneration) return;
+		latestFeedback = null;
+		feedbackTimedOut = true;
+		renderTelemetry();
+	}, feedbackTimeoutMs);
 }
 
 function connectFeedback() {
 	disconnectFeedback();
 	latestFeedback = null;
-	feedbackIsStale = false;
+	feedbackTimedOut = false;
 	subscriptionError = "";
 	const generation = subscriptionGeneration;
 	try {
@@ -173,20 +191,18 @@ function connectFeedback() {
 			address: configuration.topic,
 			endpointValues: { nativeMessageType: "std_msgs/msg/String" },
 		});
+		startFeedbackTimeout(generation);
 		subscription = endpointService.subscribeRaw(endpoint, message => {
 			if (generation !== subscriptionGeneration) return;
 			const feedback = parseFeedback(message?.data, configuration.delimiter);
 			if (!feedback) return;
 			latestFeedback = feedback;
-			feedbackIsStale = false;
-			window.clearTimeout(staleTimer);
-			staleTimer = window.setTimeout(() => {
-				feedbackIsStale = true;
-				renderTelemetry();
-			}, feedbackTimeoutMs);
+			feedbackTimedOut = false;
+			startFeedbackTimeout(generation);
 			renderTelemetry();
 		}, { queueLength: 1 });
 	} catch (error) {
+		window.clearTimeout(feedbackTimer);
 		subscriptionError = `Could not subscribe to feedback: ${error.message}`;
 	}
 	renderTelemetry();
@@ -205,8 +221,8 @@ configurationForm.addEventListener("submit", event => {
 		...configuration,
 		topic,
 		delimiter,
-		rpmSlope: Number.isFinite(rpmSlopeInput.valueAsNumber) ? rpmSlopeInput.valueAsNumber : null,
-		rpmOffset: Number.isFinite(rpmOffsetInput.valueAsNumber) ? rpmOffsetInput.valueAsNumber : null,
+		thrustRpmSlope: Number.isFinite(rpmSlopeInput.valueAsNumber) ? rpmSlopeInput.valueAsNumber : defaultRpmSlope,
+		thrustRpmOffset: Number.isFinite(rpmOffsetInput.valueAsNumber) ? rpmOffsetInput.valueAsNumber : defaultRpmOffset,
 		showPanel: showPanelInput.checked,
 	};
 	visibleState = "";
