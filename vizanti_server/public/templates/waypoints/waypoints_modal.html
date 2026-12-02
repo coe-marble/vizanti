@@ -19,7 +19,7 @@
 
 		<div class="spacer"></div>
 
-		<label for="{uniqueID}_fixed_frame">Fixed Frame:</label>
+		<label for="{uniqueID}_fixed_frame">Output Frame:</label>
 		<select id="{uniqueID}_fixed_frame" name="topic">
 			<option value="map">map</option>
 		</select>
@@ -31,7 +31,7 @@
 			<option value="base_link">base_link</option>
 		</select>
 
-		<p style="color: #b4b4b4;">Defines a sequence of poses for a Path topic or a Nav2 action goal.</p>
+		<p class="comment">Waypoints keep their geographic location when the Satellite Tiles origin changes. The output frame is used when sending the route.</p>
 
 		<p><strong>X/Y Axis:</strong> Edit horizontal positions.</p>
 		<ul>
@@ -65,7 +65,7 @@
 		<button id="{uniqueID}_importcsv">Load CSV</button>
 		<input type="file" id="{uniqueID}_importcsv_input" accept=".csv" style="display:none;">
 
-		<p class="comment">Imports x,y,z column data assumed to be in the fixed frame, such as paths recorded by the Pose Tracker widget. Z is optional.</p>
+		<p class="comment">Imports x,y,z column data in the selected output frame, such as paths recorded by the Pose Tracker widget. Z is optional.</p>
 
 		<h4>Clear Path</h4>
 

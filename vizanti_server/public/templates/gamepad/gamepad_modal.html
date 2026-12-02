@@ -1,0 +1,22 @@
+<div id="{uniqueID}_modal" class="modal_outer noselect">
+	<div class="modal_inner noselect">
+		<h3>USB Joystick</h3>
+		<p id="{uniqueID}_status" class="status" role="status">Status: Publishing stopped.</p>
+		<hr class="dark_hr">
+
+		<label for="{uniqueID}_controller">Controller:</label>
+		<select id="{uniqueID}_controller">
+			<option value="">No controller detected</option>
+		</select>
+		<p class="comment">Plug the controller into this computer and press a controller button while Vizanti is focused.</p>
+		<p>Axes <code id="{uniqueID}_axes">[]</code></p>
+		<p>Buttons <code id="{uniqueID}_buttons">[]</code></p>
+
+		<div id="{uniqueID}_endpoint_configuration"></div>
+		<button id="{uniqueID}_start" class="export_button" disabled>Start Publishing</button>
+		<button id="{uniqueID}_stop" class="export_button" disabled>Stop Publishing</button>
+
+		<hr class="dark_hr">
+		<button id="{uniqueID}_remove" class="delete_button" onclick="removeWidget('{uniqueID}')">Remove Widget</button>
+	</div>
+</div>

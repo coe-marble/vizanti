@@ -437,6 +437,7 @@ export function createEndpointConfiguration({
 	endpointType = ENDPOINT_TYPE.TOPIC,
 	configuration = null,
 	getRobotModels = () => [],
+	signal,
 	onChange = () => {},
 }) {
 	let value = initialConfiguration(configuration);
@@ -569,7 +570,7 @@ export function createEndpointConfiguration({
 		}
 	};
 	if (typeof window !== "undefined") {
-		window.addEventListener("vehicle_registry_changed", refreshForRobotModels);
+		window.addEventListener("vehicle_registry_changed", refreshForRobotModels, { signal });
 	}
 
 	return Object.freeze({

@@ -16,6 +16,11 @@ async function loadElementTemplates() {
 		templates[category][type] = file.content;
 	});
 
+	if (templates.serialtelemetrydisplay) {
+		// Saved layouts may still refer to the original widget type.
+		templates.jetskitelemetry = templates.serialtelemetrydisplay;
+	}
+
 	return templates;
 }
 

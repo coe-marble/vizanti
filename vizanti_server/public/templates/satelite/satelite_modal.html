@@ -14,8 +14,9 @@
 			<div>
 				<input type="text" id="{uniqueID}_fixed_point" name="fixed_point" placeholder="latitude,longitude,altitude" value="0.0,0.0,0.0">
 				<button id="{uniqueID}_set_fixed_point" class="export_button">Set</button>
+				<button id="{uniqueID}_use_tf_origin" class="export_button">Use TF Origin</button>
 			</div>
-			<p class="comment">Latitude, longitude, and altitude at the origin of the configured frame. This does not change the viewer's TF origin.</p>
+			<p class="comment">Latitude, longitude, and altitude at the origin of the configured frame. Use TF Origin fills these in from the frame’s transform to <code>earth</code>.</p>
 		</div>
 
 		<div id="{uniqueID}_navsatfix_input_section">

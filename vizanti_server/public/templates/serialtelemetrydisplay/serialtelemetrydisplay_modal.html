@@ -1,0 +1,32 @@
+<div id="{uniqueID}_modal" class="modal_outer noselect">
+	<div class="modal_inner noselect">
+		<h3>Serial Telemetry Display</h3>
+		<p id="{uniqueID}_status" class="status">Status: Waiting for driver feedback.</p>
+		<hr class="dark_hr">
+
+		<form id="{uniqueID}_configuration" class="endpoint-configuration">
+			<div class="configuration-field">
+				<label for="{uniqueID}_topic">Feedback topic:</label>
+				<input id="{uniqueID}_topic" type="text" required>
+			</div>
+			<div class="configuration-field">
+				<label for="{uniqueID}_delimiter">Feedback delimiter:</label>
+				<input id="{uniqueID}_delimiter" type="text" maxlength="1" required>
+			</div>
+			<div class="configuration-field">
+				<label for="{uniqueID}_rpm_slope">RPM slope:</label>
+				<input id="{uniqueID}_rpm_slope" type="number" step="any">
+			</div>
+			<div class="configuration-field">
+				<label for="{uniqueID}_rpm_offset">RPM offset:</label>
+				<input id="{uniqueID}_rpm_offset" type="number" step="any">
+			</div>
+			<p class="comment">Estimated RPM = commanded thrust × slope + offset. Enter both calibration values to show an estimate.</p>
+			<label><input id="{uniqueID}_show_panel" type="checkbox"> Show telemetry on the map</label>
+			<div><button type="submit" class="export_button">Apply</button></div>
+		</form>
+
+		<hr class="dark_hr">
+		<button class="delete_button" onclick="removeWidget('{uniqueID}')">Remove Widget</button>
+	</div>
+</div>

@@ -167,6 +167,17 @@ export const endpointService = Object.freeze({
 		);
 	},
 
+	openPublisher(configuration, guiMessageType) {
+		const resolved = resolve(configuration);
+		if (!resolved.adapter.openPublisher) {
+			throw new TypeError("The selected adapter does not support live topic publishing.");
+		}
+		return resolved.adapter.openPublisher(
+			resolved.instance, configuration.adapterValues || {}, configuration.endpoint,
+			guiMessageType, configuration.outputMessageId,
+		);
+	},
+
 	publishRaw(configuration, message) {
 		const resolved = resolve(configuration);
 		return resolved.adapter.publishRaw(

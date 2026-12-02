@@ -4,14 +4,26 @@
 		<p id="{uniqueID}_status" class="status">Status: Ok.</p>
 		<hr class="dark_hr"/>
 
+		<label for="{uniqueID}_use_navigate_through_poses">Send to NavigateThroughPoses action</label>
+		<input type="checkbox" id="{uniqueID}_use_navigate_through_poses" checked>
 		<div id="{uniqueID}_endpoint_configuration"></div>
+		<div id="{uniqueID}_navigation_endpoint" hidden></div>
+		<p class="comment">Start sends one pose per generated survey path vertex in order. Select the vehicle’s Robot Model or enter its <code>navigate_through_poses</code> action address.</p>
 
 		<div class="spacer"></div>
 
-		<label for="{uniqueID}_fixed_frame">Fixed Frame:</label>
+		<label for="{uniqueID}_fixed_frame">Output Frame:</label>
 		<select id="{uniqueID}_fixed_frame" name="topic">
 			<option value="map">map</option>
 		</select>
+
+		<div class="spacer"></div>
+		<label for="{uniqueID}_output_coordinates">Output coordinates:</label>
+		<select id="{uniqueID}_output_coordinates">
+			<option value="geographic">Geographic (WGS84)</option>
+			<option value="vehicle_map">Saved vehicle map coordinates</option>
+		</select>
+		<p class="comment">Use saved vehicle map coordinates when the simulator and Satellite Tiles use different geographic origins.</p>
 
 		<div class="spacer"></div>
 
@@ -20,7 +32,7 @@
 			<option value="base_link">base_link</option>
 		</select>
 
-		<p style="color: #b4b4b4;">Defines a survey polygon and generates a lawnmower coverage path inside it, published as a Path endpoint.</p>
+		<p class="comment">Choose the vehicle’s navigation frame for the output path. The survey stays at its geographic location when the Satellite Tiles origin changes.</p>
 
 		<hr class="dark_hr"/>
 

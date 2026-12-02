@@ -19,6 +19,7 @@ export const GUI_MESSAGE_TYPE = Object.freeze({
 	LASER_SCAN: "vizanti/LaserScan",
 	TEMPERATURE: "vizanti/Temperature",
 	TWIST: "vizanti/Twist",
+	JOY: "vizanti/Joy",
 	NAV_SAT_FIX: "vizanti/NavSatFix",
 	BATTERY_STATE: "vizanti/BatteryState",
 	POLYGON: "vizanti/Polygon",
@@ -227,6 +228,20 @@ export function createTwist({ linear, angular, frameId = "", stamp = null }) {
 		angular: Object.freeze({ ...angular }),
 		frameId,
 		stamp: stamp === null ? null : Object.freeze({ ...stamp }),
+	});
+}
+
+export function createJoy({ stamp, axes, buttons }) {
+	if (!Number.isInteger(stamp?.sec) || !Number.isInteger(stamp?.nanosec)
+		|| !Array.isArray(axes) || !axes.every(Number.isFinite)
+		|| !Array.isArray(buttons) || !buttons.every(Number.isInteger)) {
+		throw new TypeError("vizanti/Joy requires a timestamp, numeric axes, and integer buttons.");
+	}
+	return Object.freeze({
+		type: GUI_MESSAGE_TYPE.JOY,
+		stamp: Object.freeze({ ...stamp }),
+		axes: Object.freeze([...axes]),
+		buttons: Object.freeze([...buttons]),
 	});
 }
 

@@ -5,6 +5,7 @@ let guiMessagesModule = await import(`${base_url}/js/modules/gui_messages.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let StatusModule = await import(`${base_url}/js/modules/status.js`);
 let vehicleSelectionModule = await import(`${base_url}/js/modules/vehicle_selection.js`);
+let georeferenceModule = await import(`${base_url}/js/modules/mission_georeference.js`);
 
 let view = viewModule.view;
 let endpointService = endpointServiceModule.endpointService;
@@ -16,6 +17,11 @@ let Status = StatusModule.Status;
 
 let endpointConfiguration = null;
 let endpointConfigurationEditor;
+const navigationActionType = "nav2_msgs/action/NavigateThroughPoses";
+let navigationConfiguration = defaultNavigationConfiguration();
+let navigationEditor;
+let activeNavigation = null;
+let navigationStatus = null;
 const endpointMessageType = guiMessages.GUI_MESSAGE_TYPE.PATH;
 let status = new Status(
 	document.getElementById("{uniqueID}_icon"),
@@ -23,6 +29,8 @@ let status = new Status(
 );
 
 let fixed_frame = tf.fixed_frame;
+let missionReference = null;
+let drawProjection;
 let base_link_frame = find_base_frame();
 let seq = 0;
 let mode = "IDLE";
@@ -57,6 +65,10 @@ const angleBox = document.getElementById("{uniqueID}_angle");
 const turnaroundBox = document.getElementById("{uniqueID}_turnaround");
 const crosshatchCheckbox = document.getElementById("{uniqueID}_crosshatch");
 const directTransitCheckbox = document.getElementById("{uniqueID}_directtransit");
+const navigationCheckbox = document.getElementById("{uniqueID}_use_navigate_through_poses");
+const outputCoordinatesBox = document.getElementById("{uniqueID}_output_coordinates");
+const topicConfigurationContainer = document.getElementById("{uniqueID}_endpoint_configuration");
+const navigationConfigurationContainer = document.getElementById("{uniqueID}_navigation_endpoint");
 
 const zSetButton = document.getElementById("{uniqueID}_z_set");
 const deleteButton = document.getElementById("{uniqueID}_delete");
@@ -79,16 +91,44 @@ deleteButton.addEventListener('click', async ()=>{
 		polygon = [];
 		start_marker = null;
 		end_marker = null;
+		missionReference = null;
 		update();
 	}
 });
 
 // Settings
 
+function defaultNavigationConfiguration(previousConfiguration) {
+	const previousEndpoint = previousConfiguration?.endpointConfiguration;
+	const previousAddress = previousEndpoint?.endpointMode === "manual"
+		? previousEndpoint.manualEndpointId
+		: previousEndpoint?.endpoint?.action ?? previousEndpoint?.endpointId;
+	// Keep the previous endpoint's namespace when migrating the action.
+	const namespace = typeof previousAddress === "string"
+		? previousAddress.slice(0, previousAddress.lastIndexOf("/") + 1)
+		: "";
+	return {
+		...previousConfiguration,
+		mode: previousConfiguration?.mode ?? "manual",
+		manualAdapterConfiguration: previousConfiguration?.manualAdapterConfiguration
+			?? { adapterId: "ros2", values: { namespace: "" } },
+		endpointConfiguration: {
+			endpointValues: { actionType: navigationActionType },
+			endpointMode: "manual",
+			manualEndpointId: `${namespace}navigate_through_poses`,
+		},
+	};
+}
+
 if(settings.hasOwnProperty("{uniqueID}")){
 	const loaded_data = settings["{uniqueID}"];
 	endpointConfiguration = loaded_data.endpoint_configuration || null;
+	navigationConfiguration = loaded_data.navigate_through_poses_endpoint_configuration
+		?? defaultNavigationConfiguration(loaded_data.follow_path_endpoint_configuration);
+	navigationCheckbox.checked = loaded_data.use_navigate_through_poses ?? loaded_data.use_follow_path ?? false;
+	outputCoordinatesBox.value = loaded_data.output_coordinates === "vehicle_map" ? "vehicle_map" : "geographic";
 	polygon = loaded_data.polygon ?? [];
+	missionReference = loaded_data.mission_georeference ?? null;
 	start_marker = loaded_data.start_marker ?? null;
 	end_marker = loaded_data.end_marker ?? null;
 	fixed_frame = loaded_data.fixed_frame ?? tf.fixed_frame;
@@ -112,9 +152,14 @@ if(settings.hasOwnProperty("{uniqueID}")){
 }
 
 function saveSettings(){
+	if (!icon.isConnected) return;
 	settings["{uniqueID}"] = {
 		endpoint_configuration: endpointConfiguration,
+		navigate_through_poses_endpoint_configuration: navigationConfiguration,
+		use_navigate_through_poses: navigationCheckbox.checked,
+		output_coordinates: outputCoordinatesBox.value,
 		fixed_frame: fixed_frame,
+		mission_georeference: missionReference,
 		base_link_frame: base_link_frame,
 		polygon: polygon,
 		start_marker: start_marker,
@@ -126,6 +171,18 @@ function saveSettings(){
 		direct_transit: directTransitCheckbox.checked,
 	}
 	settings.save();
+}
+
+function getMissionProjection(capture = false) {
+	if (capture && !missionReference) {
+		missionReference = georeferenceModule.captureMissionReference(tf, fixed_frame);
+		if (missionReference) saveSettings();
+	}
+	return georeferenceModule.missionProjection(missionReference, tf, fixed_frame);
+}
+
+function outputCoordinateOptions() {
+	return { useEarth: outputCoordinatesBox.value === "geographic" };
 }
 
 function getPublishTopic() {
@@ -267,7 +324,7 @@ function countAllTransects(poly, angleRad, spacing){
 
 
 function requestSurvey(){
-
+	const revision = ++survey_seq;
 	if(polygon.length < 3 || !start_marker || !end_marker){
 		survey_points = [];
 		transect_labels = [];
@@ -277,6 +334,7 @@ function requestSurvey(){
 	}
 
 	survey_pending = {
+		seq: revision,
 		polygon: polygon,
 		start_marker: start_marker,
 		end_marker: end_marker,
@@ -298,7 +356,6 @@ function dispatchSurvey(){
 	const job = survey_pending;
 	survey_pending = null;
 	survey_busy = true;
-	job.seq = ++survey_seq;
 
 	worker_thread.postMessage(job);
 }
@@ -347,32 +404,23 @@ function update(){
 		autosizeSpacing();
 
 	if(polygon.length >= 3 && (!start_marker || !end_marker)){
-		let link = {
-			translation: {
-				x: 0, 
-				y: 0,
-				z: 0
-			}
-		};
-
-		if(base_link_frame != ""){
-			link = tf.transformPose(base_link_frame, fixed_frame, {x: 0, y: 0, z: 0}, new Quaternion());
-		}
+		const origin = { x: 0, y: 0, z: 0 };
+		const robot = getMissionProjection(true).fromFrame(origin, base_link_frame, outputCoordinateOptions()) ?? origin;
 
 		const marker_offset = Math.max(parseFloat(spacingBox.value) || 2, 0.05);
 
 		if(!start_marker){
 			start_marker = {
-				x: link.translation.x - marker_offset,
-				y: link.translation.y,
-				z: link.translation.z
+				x: robot.x - marker_offset,
+				y: robot.y,
+				z: robot.z
 			};
 		}
 		if(!end_marker){
 			end_marker = {
-				x: link.translation.x + marker_offset,
-				y: link.translation.y, 
-				z: link.translation.z
+				x: robot.x + marker_offset,
+				y: robot.y,
+				z: robot.z
 			};
 		}
 	}
@@ -384,78 +432,125 @@ function update(){
 
 // Message sending
 
-async function sendMessage(pointlist){
-	const configuration = getPublishTopic();
-	if (!configuration) {
+function buildSurveyPath(pointlist) {
+	const projection = getMissionProjection(pointlist.length > 0);
+	const coordinateOptions = outputCoordinateOptions();
+	const positions = pointlist.map(point => projection.toFrame(point, fixed_frame, coordinateOptions));
+	if (positions.some(point => !point || ![point.x, point.y, point.z].every(Number.isFinite))) {
+		const savedFrame = missionReference?.frameId ?? fixed_frame;
+		throw new Error(`Could not project the survey from "${savedFrame}" into "${fixed_frame}". Check the output frame and TF connection.`);
+	}
+	const now = Date.now();
+	const stamp = { sec: Math.floor(now / 1000), nanosec: (now % 1000) * 1e6 };
+	const frameId = fixed_frame;
+	const poses = positions.map(({ x, y, z }, index) => {
+		const first = positions[Math.min(index, Math.max(positions.length - 2, 0))];
+		const second = positions[Math.min(index + 1, positions.length - 1)];
+		const yaw = Math.atan2(second.y - first.y, second.x - first.x);
+		return { frameId, stamp, position: { x, y, z }, orientation: Quaternion.fromEuler(yaw, 0, 0, "ZXY") };
+	});
+	return guiMessages.createPath({ frameId, stamp, poses });
+}
+
+function setNavigationStatus(level, message) {
+	navigationStatus = { level, message };
+	status[level](message);
+}
+
+async function sendNavigateThroughPoses(path) {
+	const configuration = navigationEditor.activeConfiguration;
+	if (configuration?.endpoint?.actionType !== navigationActionType) {
+		setNavigationStatus("setError", "Configure a NavigateThroughPoses endpoint first.");
 		return;
 	}
 
+	const run = { action: null, cancelRequested: false };
+	activeNavigation = run;
+	setNavigationStatus("setWarn", "Sending NavigateThroughPoses goal…");
+	const header = { frame_id: path.frameId, stamp: path.stamp };
+	try {
+		run.action = await endpointService.runAction(configuration, {
+			poses: {
+				header,
+				goals: path.poses.map(({ position, orientation }) => ({ header, pose: { position, orientation } })),
+			},
+			behavior_tree: "",
+		}, {
+			requireConnected: true,
+			onGoalAccepted() {
+				if (activeNavigation !== run) return;
+				if (run.cancelRequested) {
+					// The first cancellation can arrive before ROS has registered the goal.
+					run.cancelSent = false;
+					if (run.action) void cancelNavigation(run);
+					return;
+				}
+				setNavigationStatus("setOK", "NavigateThroughPoses mission accepted.");
+			},
+		});
+		if (run.cancelRequested) void cancelNavigation(run);
+		const outcome = await run.action.result;
+		if (outcome.status === 4 && !outcome.result?.error_code) {
+			setNavigationStatus("setOK", "NavigateThroughPoses mission completed.");
+		} else if (outcome.status === 5) {
+			setNavigationStatus("setOK", "NavigateThroughPoses mission cancelled.");
+		} else {
+			setNavigationStatus("setError", outcome.result?.error_msg || `NavigateThroughPoses ended with status ${outcome.status}.`);
+		}
+	} catch (error) {
+		setNavigationStatus("setError", `NavigateThroughPoses failed: ${error.message}`);
+	} finally {
+		activeNavigation = null;
+	}
+}
 
-	function getStamp(){
-		const currentTime = new Date();
-		const currentTimeSecs = Math.floor(currentTime.getTime() / 1000);
-		const currentTimeNsecs = (currentTime.getTime() % 1000) * 1e6;
-
-		return {
-			sec: currentTimeSecs,
-			nanosec: currentTimeNsecs
+async function cancelNavigation(run = activeNavigation) {
+	if (!run) {
+		setNavigationStatus("setOK", "No NavigateThroughPoses mission is active.");
+		return;
+	}
+	if (run.cancelSent) return;
+	run.cancelRequested = true;
+	setNavigationStatus("setWarn", "Cancelling NavigateThroughPoses mission…");
+	if (!run.action) return;
+	run.cancelSent = true;
+	try {
+		await run.action.cancel();
+	} catch (error) {
+		if (activeNavigation === run) {
+			run.cancelRequested = false;
+			run.cancelSent = false;
+			setNavigationStatus("setError", `Could not cancel NavigateThroughPoses: ${error.message}`);
 		}
 	}
+}
 
-	function getPoseStamped(timeStamp, x, y, z, quat){
-		return { frameId: fixed_frame, stamp: timeStamp, position: { x, y, z }, orientation: quat };
+function sendMessage(pointlist) {
+	if (activeNavigation && pointlist.length > 0) {
+		setNavigationStatus("setWarn", "Stop the active survey mission before sending another one.");
+		return;
+	}
+	if (pointlist.length === 0 && (activeNavigation || navigationCheckbox.checked)) {
+		void cancelNavigation();
+		return;
 	}
 
-	function getPose(x, y, z, quat){
-		return { frameId: fixed_frame, stamp: getStamp(), position: { x, y, z }, orientation: quat };
-	}
-
-
-	let timeStamp = getStamp();
-	let poseList = [];
-	const stamped = true;
-
-	if(pointlist.length > 0)
-	{
-		if(pointlist.length == 1){
-			if(stamped){
-				poseList.push(getPoseStamped(timeStamp, pointlist[0].x, pointlist[0].y, pointlist[0].z, new Quaternion()));
-			}else{
-				poseList.push(getPose(pointlist[0].x, pointlist[0].y, pointlist[0].z, new Quaternion()));
-			}
-		}else{
-			pointlist.forEach((point, index) => {
-				let p0;
-				let p1;
-
-				if(index < pointlist.length-1){
-					p0 = point;
-					p1 = pointlist[index+1];
-				}else{
-					p0 = pointlist[index-1];
-					p1 = point;
-				}
-
-				const rotation = Quaternion.fromEuler(Math.atan2(p1.y - p0.y, p1.x - p0.x), 0, 0, 'ZXY');
-
-				if(stamped){
-					poseList.push(getPoseStamped(timeStamp, point.x, point.y, point.z, rotation));
-				}else{
-					poseList.push(getPose(point.x, point.y, point.z, rotation));
-				}
-			});
+	try {
+		const path = buildSurveyPath(pointlist);
+		if (navigationCheckbox.checked) {
+			void sendNavigateThroughPoses(path);
+		} else {
+			const configuration = getPublishTopic();
+			if (!configuration) return;
+			endpointService.publish(configuration, path);
+			navigationStatus = null;
+			status.setOK();
 		}
+		setMode("IDLE");
+		closeModal("{uniqueID}_modal");
+	} catch (error) {
+		status.setError(error.message);
 	}
-	
-	endpointService.publish(configuration, guiMessages.createPath({
-		frameId: fixed_frame,
-		stamp: timeStamp,
-		poses: poseList,
-	}));
-	status.setOK();
-
-	setMode("IDLE");
-	closeModal("{uniqueID}_modal");
 }
 
 // Rendering
@@ -465,26 +560,11 @@ const ctx = canvas.getContext('2d', { colorSpace: 'srgb' });
 const view_container = document.getElementById("view_container");
 
 function pointToScreen(point){
-	let transformed = tf.transformPose(
-		fixed_frame,
-		tf.fixed_frame,
-		point,
-		new Quaternion()
-	);
-
-	return view.fixedToScreen({
-		x: transformed.translation.x,
-		y: transformed.translation.y
-	});
+	return view.fixedToScreen(drawProjection.toView(point) ?? point);
 }
 
 function screenToPoint(click){
-	return tf.transformPose(
-		tf.fixed_frame,
-		fixed_frame,
-		view.screenToFixed(click),
-		new Quaternion()
-	).translation;
+	return getMissionProjection(true).fromView(view.screenToFixed(click));
 }
 
 const POLY_COLOR = "#69A2FF";
@@ -546,15 +626,16 @@ function drawHourglass(pos){
 }
 
 function drawSurvey(){
+	if (!canvas.isConnected) return;
 	const active = mode != "IDLE";
 	const wid = canvas.width;
 	const hei = canvas.height;
 
 	ctx.clearRect(0, 0, wid, hei);
 
-	const frame = tf.absoluteTransforms[fixed_frame];
-	if(!frame){
-		status.setError("Fixed transform frame not selected or the TF data is missing.");
+	drawProjection = getMissionProjection(polygon.length > 0);
+	if(!drawProjection.canDisplay){
+		status.setError("The survey frame is unavailable in this view.");
 		return;
 	}
 
@@ -710,6 +791,8 @@ function drawSurvey(){
 		status.setWarn("Generating path...");
 	}else if(survey_error){
 		status.setError(survey_error);
+	}else if(navigationStatus){
+		status[navigationStatus.level](navigationStatus.message);
 	}else{
 		status.setOK();
 	}
@@ -788,6 +871,7 @@ function drag(event){
 
 	if(mode == "XY" && drag_target){
 		const newpos = screenToPoint({x: clientX, y: clientY});
+		if (!newpos) return;
 		drag_target.point.x = newpos.x;
 		drag_target.point.y = newpos.y;
 		requestSurvey();
@@ -851,10 +935,17 @@ function endDrag(event){
 
 		if(target){
 			// start/end markers can be dragged but not deleted
-			if(target.type == "poly")
+			if(target.type == "poly") {
 				polygon.splice(target.index, 1);
+				if (polygon.length === 0) {
+					start_marker = null;
+					end_marker = null;
+					missionReference = null;
+				}
+			}
 		}else{
 			const p = screenToPoint(newpoint);
+			if (!p) return;
 
 			if(polygon.length >= 3){
 				// insert at the edge where the detour is smallest, so far away clicks
@@ -902,8 +993,17 @@ window.addEventListener('orientationchange', resizeScreen);
 window.addEventListener("view_changed", drawSurvey);
 
 window.addEventListener("tf_fixed_frame_changed", drawSurvey);
+window.addEventListener("map_georeference_changed", drawSurvey);
+window.addEventListener("remove_widget", function removeSurvey(event) {
+	if (event.uniqueID !== "{uniqueID}") return;
+	if (activeNavigation) void cancelNavigation();
+	if (mode !== "IDLE") setMode("IDLE");
+	worker_thread.terminate();
+	window.removeEventListener("map_georeference_changed", drawSurvey);
+	window.removeEventListener("remove_widget", removeSurvey);
+});
 window.addEventListener("tf_changed", ()=>{
-	if(fixed_frame != tf.fixed_frame){
+	if(missionReference || fixed_frame != tf.fixed_frame){
 		drawSurvey();
 	}
 });
@@ -1047,7 +1147,7 @@ function refreshFrames(){
 }
 
 endpointConfigurationEditor = createEndpointConfiguration({
-	container: document.getElementById("{uniqueID}_endpoint_configuration"),
+	container: topicConfigurationContainer,
 	endpointService,
 	guiMessageType: endpointMessageType,
 	endpointType: "topic",
@@ -1058,7 +1158,31 @@ endpointConfigurationEditor = createEndpointConfiguration({
 		saveSettings();
 	},
 });
+navigationEditor = createEndpointConfiguration({
+	container: navigationConfigurationContainer,
+	endpointService,
+	endpointType: "action",
+	configuration: navigationConfiguration,
+	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
+	onChange(configuration) {
+		navigationConfiguration = configuration;
+		saveSettings();
+	},
+});
+
+function updateOutputConfiguration() {
+	topicConfigurationContainer.hidden = navigationCheckbox.checked;
+	navigationConfigurationContainer.hidden = !navigationCheckbox.checked;
+}
+
+navigationCheckbox.addEventListener("change", () => {
+	updateOutputConfiguration();
+	saveSettings();
+});
+outputCoordinatesBox.addEventListener("change", saveSettings);
 endpointConfigurationEditor.refresh();
+navigationEditor.refresh();
+updateOutputConfiguration();
 refreshFrames();
 
 //dropdown stuff

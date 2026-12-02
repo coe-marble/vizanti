@@ -5,6 +5,7 @@ let guiMessagesModule = await import(`${base_url}/js/modules/gui_messages.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let StatusModule = await import(`${base_url}/js/modules/status.js`);
 let vehicleSelectionModule = await import(`${base_url}/js/modules/vehicle_selection.js`);
+let georeferenceModule = await import(`${base_url}/js/modules/mission_georeference.js`);
 
 let view = viewModule.view;
 let endpointService = endpointServiceModule.endpointService;
@@ -27,6 +28,8 @@ let status = new Status(
 );
 
 let fixed_frame = tf.fixed_frame;
+let missionReference = null;
+let drawProjection;
 let base_link_frame = find_base_frame();
 let mode = "IDLE";
 let points = [];
@@ -72,6 +75,7 @@ zSetButton.addEventListener('click', async ()=>{
 deleteButton.addEventListener('click', async ()=>{
 	if(await confirm("Are you sure you want to delete all waypoints?")){
 		points = [];
+		missionReference = null;
 		drawWaypoints();
 		saveSettings();
 	}
@@ -147,7 +151,13 @@ importCSVInput.addEventListener('change', async (event)=>{
 			return;
 		}
 
-		points = imported_points;
+		const projection = getMissionProjection(true);
+		const missionPoints = imported_points.map(point => projection.fromFrame(point, fixed_frame));
+		if (missionPoints.some(point => !point)) {
+			status.setError("Could not transform the CSV from the selected output frame.");
+			return;
+		}
+		points = missionPoints;
 
 		drawWaypoints();
 		saveSettings();
@@ -218,7 +228,8 @@ if(settings.hasOwnProperty("{uniqueID}")){
 	actionEndpointConfiguration = loaded_data.navigate_through_poses_endpoint_configuration
 		?? defaultNavigateThroughPosesActionConfiguration();
 	useNavigateThroughPoses = loaded_data.use_navigate_through_poses ?? false;
-	points = loaded_data.points;
+	points = loaded_data.points ?? [];
+	missionReference = loaded_data.mission_georeference ?? null;
 	fixed_frame = loaded_data.fixed_frame ?? tf.fixed_frame;
 	base_link_frame = loaded_data.base_link_frame ?? "base_link";
 
@@ -237,6 +248,7 @@ if(settings.hasOwnProperty("{uniqueID}")){
 }
 
 function saveSettings(){
+	if (!icon.isConnected) return;
 	settings["{uniqueID}"] = {
 		// Keep the legacy key so saved widgets remain compatible with older
 		// Vizanti clients that only publish Path topics.
@@ -245,12 +257,21 @@ function saveSettings(){
 		navigate_through_poses_endpoint_configuration: actionEndpointConfiguration,
 		use_navigate_through_poses: useNavigateThroughPoses,
 		fixed_frame: fixed_frame,
+		mission_georeference: missionReference,
 		base_link_frame: base_link_frame,
 		points: points,
 		start_closest: startCheckbox.checked,
 		margin: margin.value
 	}
 	settings.save();
+}
+
+function getMissionProjection(capture = false) {
+	if (capture && !missionReference) {
+		missionReference = georeferenceModule.captureMissionReference(tf, fixed_frame);
+		if (missionReference) saveSettings();
+	}
+	return georeferenceModule.missionProjection(missionReference, tf, fixed_frame);
 }
 
 
@@ -306,6 +327,13 @@ function getPose(x, y, z, quat){
 }
 
 async function sendMessage(pointlist){
+	const projection = getMissionProjection(pointlist.length > 0);
+	pointlist = pointlist.map(point => projection.toFrame(point));
+	if (pointlist.some(point => !point || ![point.x, point.y, point.z].every(Number.isFinite))) {
+		status.setError("Could not project the waypoints into the selected output frame.");
+		return;
+	}
+
 	if (useNavigateThroughPoses) {
 		if (pointlist.length === 0) {
 			await cancelNavigateThroughPoses();
@@ -473,19 +501,15 @@ const ctx = canvas.getContext('2d', { colorSpace: 'srgb' });
 
 const view_container = document.getElementById("view_container");
 
-function getStartIndex(){
+function getStartIndex(projection = getMissionProjection()){
 
 	if(base_link_frame == ""){
 		status.setError("Base link frame not selected or the TF data is missing.");
 		return 0;
 	}
 
-	let link = tf.transformPose(
-		base_link_frame, 
-		fixed_frame, 
-		{x: 0, y: 0, z: 0}, 
-		new Quaternion()
-	);
+	const robot = projection.fromFrame({ x: 0, y: 0, z: 0 }, base_link_frame);
+	if (!robot) return 0;
 
     let minDistance = Number.POSITIVE_INFINITY;
     let minIndex = 0;
@@ -493,9 +517,9 @@ function getStartIndex(){
     for (let i = 0; i < points.length; i++) {
         let distance = 0;
 
-		distance += Math.pow((link.translation.x - points[i].x), 2);
-		distance += Math.pow((link.translation.y - points[i].y), 2);
-		distance += Math.pow((link.translation.z - points[i].z), 2);
+		distance += Math.pow((robot.x - points[i].x), 2);
+		distance += Math.pow((robot.y - points[i].y), 2);
+		distance += Math.pow((robot.z - points[i].z), 2);
 
         if (distance < minDistance) {
             minDistance = distance;
@@ -506,26 +530,11 @@ function getStartIndex(){
 }
 
 function pointToScreen(point){
-	let transformed = tf.transformPose(
-		fixed_frame, 
-		tf.fixed_frame, 
-		point, 
-		new Quaternion()
-	);
-
-	return view.fixedToScreen({
-		x: transformed.translation.x,
-		y: transformed.translation.y
-	});
+	return view.fixedToScreen(drawProjection.toView(point) ?? point);
 }
 
 function screenToPoint(click){
-	return tf.transformPose(
-		tf.fixed_frame, 
-		fixed_frame, 
-		view.screenToFixed(click), 
-		new Quaternion()
-	).translation;
+	return getMissionProjection(true).fromView(view.screenToFixed(click));
 }
 
 function drawOffsetPath(viewPoints, offset, startIndex) {
@@ -558,6 +567,7 @@ const PURE_BLUE = [105, 162, 255];
 const DARK_BLUE = [0, 25, 69];
 
 function drawWaypoints() {
+	if (!canvas.isConnected) return;
 
 	const active = mode != "IDLE";
     const wid = canvas.width;
@@ -565,16 +575,21 @@ function drawWaypoints() {
 
     ctx.clearRect(0, 0, wid, hei);
 
-	const frame = tf.absoluteTransforms[fixed_frame];
-	const transformAvailable = frame !== undefined;
-	if(!transformAvailable)
+	drawProjection = getMissionProjection(points.length > 0);
+	const transformAvailable = drawProjection.canDisplay;
+	if (!transformAvailable) {
+		if (missionReference) {
+			status.setWarn("The route’s geographic reference is unavailable in this view.");
+			return;
+		}
 		status.setWarn("Fixed transform is unavailable; rendering waypoints in the current view.");
+	}
 
 	const color = mode != "Z" ? "#EBCE00" : "#abcbff";
 	const OUTLINE_PX = mode != "Z" ? 13 : 18;
 	const INNER_PX = mode != "Z" ? 10 : 15;
 
-	const startIndex = getStartIndex();
+	const startIndex = getStartIndex(drawProjection);
 	const viewPoints = points.map((point) =>
 		pointToScreen(point)
 	);
@@ -958,6 +973,7 @@ function drag(event){
 				x: clientX,
 				y: clientY
 			})
+			if (!newpos) return;
 	
 			points[drag_point].x = newpos.x;
 			points[drag_point].y = newpos.y;
@@ -1041,6 +1057,7 @@ function endDrag(event){
 
 		if(index >= 0){ // remove point
 			points.splice(index, 1);
+			if (points.length === 0) missionReference = null;
 		}else{
 			let before = -1;
 			for (let i = 0; i < points.length - 1; i++) {
@@ -1062,6 +1079,7 @@ function endDrag(event){
 			if(before > 0){
 				// insert new point between two others
 				const p = screenToPoint(newpoint);
+				if (!p) return;
 				const p0 = points[before-1];
 				const p1 = points[before];
 
@@ -1073,6 +1091,7 @@ function endDrag(event){
 			}else{
 				// add point to the end
 				const p = screenToPoint(newpoint);
+				if (!p) return;
 
 				if (points.length > 0)
 					p.z = points[points.length-1].z;
@@ -1100,8 +1119,15 @@ window.addEventListener('orientationchange', resizeScreen);
 window.addEventListener("view_changed", drawWaypoints);
 
 window.addEventListener("tf_fixed_frame_changed", drawWaypoints);
+window.addEventListener("map_georeference_changed", drawWaypoints);
+window.addEventListener("remove_widget", function removeWaypointGeoreference(event) {
+	if (event.uniqueID !== "{uniqueID}") return;
+	if (mode !== "IDLE") setMode("IDLE");
+	window.removeEventListener("map_georeference_changed", drawWaypoints);
+	window.removeEventListener("remove_widget", removeWaypointGeoreference);
+});
 window.addEventListener("tf_changed", ()=>{
-	if(fixed_frame != tf.fixed_frame){
+	if(missionReference || fixed_frame != tf.fixed_frame){
 		drawWaypoints();
 	}
 });
@@ -1185,6 +1211,7 @@ const baseLinkFrameBox = document.getElementById("{uniqueID}_base_link_frame");
 
 fixedFrameBox.addEventListener("change", (event) => {
 	fixed_frame = fixedFrameBox.value;
+	drawWaypoints();
 	saveSettings();
 });
 
@@ -1328,9 +1355,6 @@ const drop_stop = document.getElementById("{uniqueID}_stopAction");
 const drop_xy = document.getElementById("{uniqueID}_editXY");
 const drop_z = document.getElementById("{uniqueID}_editZ");
 const drop_config = document.getElementById("{uniqueID}_config");
-
-const startButton = document.getElementById("{uniqueID}_start");
-const stopButton = document.getElementById("{uniqueID}_stop");
 
 drop_start.addEventListener("click", (event) => {
 	if(startCheckbox.checked)

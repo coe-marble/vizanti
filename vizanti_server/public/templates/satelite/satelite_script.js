@@ -6,6 +6,7 @@ let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let navsatModule = await import(`${base_url}/js/modules/navsat.js`);
 let StatusModule = await import(`${base_url}/js/modules/status.js`);
 let vehicleSelectionModule = await import(`${base_url}/js/modules/vehicle_selection.js`);
+let georeferenceModule = await import(`${base_url}/js/modules/mission_georeference.js`);
 
 let view = viewModule.view;
 let endpointService = endpointServiceModule.endpointService;
@@ -63,6 +64,7 @@ const text_frame = document.getElementById("{uniqueID}_frame");
 const fixedPointInput = document.getElementById("{uniqueID}_fixed_point");
 const manualFixFrameInput = document.getElementById("{uniqueID}_manual_fix_frame_id");
 const setFixedPointButton = document.getElementById("{uniqueID}_set_fixed_point");
+const useTfOriginButton = document.getElementById("{uniqueID}_use_tf_origin");
 const useManualFixBox = document.getElementById("{uniqueID}_configure_goto");
 const manualFixSection = document.getElementById("{uniqueID}_manual_fix_section");
 const navSatFixInputSection = document.getElementById("{uniqueID}_navsatfix_input_section");
@@ -75,6 +77,7 @@ const contextMenu = document.getElementById("{uniqueID}_context_menu");
 const mapPointer = document.getElementById("{uniqueID}_map_pointer");
 const gotoPointAction = document.getElementById("{uniqueID}_goto_point_action");
 const stopGotoPointAction = document.getElementById("{uniqueID}_stop_goto_point_action");
+const setMapOriginAction = document.getElementById("{uniqueID}_set_map_origin_action");
 let contextMenuLocksMapInput = false;
 
 contextMenu.addEventListener("mousedown", (event) => event.stopPropagation());
@@ -165,6 +168,15 @@ function updateFixSourceVisibility() {
 	navSatFixInputSection.style.display = useManualFix ? "none" : "";
 }
 
+function setFixSource(manual) {
+	useManualFix = manual;
+	updateFixSourceVisibility();
+	if (mapSubscription !== undefined) {
+		mapSubscription.unsubscribe();
+		mapSubscription = undefined;
+	}
+}
+
 const placeholder = new Image();
 placeholder.src = "assets/tile_loading.png";
 
@@ -186,10 +198,15 @@ function setOpacityText(val){
 opacitySlider.addEventListener('input', function () {
 	setOpacityText(this.value);
 	saveSettings();
+	window.dispatchEvent(new Event("map_georeference_changed"));
 });
 
 smoothingCheckbox.addEventListener('change', saveSettings);
-ignoreRotationCheckbox.addEventListener('change', saveSettings);
+ignoreRotationCheckbox.addEventListener('change', () => {
+	saveSettings();
+	scheduleDraw();
+	window.dispatchEvent(new Event("map_georeference_changed"));
+});
 
 tileServerString.addEventListener('input', function () {
 	server_url = this.value;
@@ -528,6 +545,16 @@ function clamp(val, from, to){
     return val;
 }
 
+function getEnuToScreenMatrix(frame) {
+	const { a, b, c, d, x, y } = georeferenceModule.horizontalPlane(frame, ignoreRotationCheckbox.checked);
+	const p0 = view.fixedToScreen({x, y});
+	const s = view.scale;
+	return {
+		a:  s * a, b:  s * b, e: p0.x,
+		c: -s * c, d: -s * d, f: p0.y
+	};
+}
+
 //Rendering
 async function drawTiles(){
 
@@ -555,22 +582,9 @@ async function drawTiles(){
 		updateFixData();
 	}
 
-
-	// ENU -> screen is one affine per frame: screen = S * (R * enu + t).
-	// Build it once; per corner it's then 4 multiplies + 2 adds.
+	// Compute the affine transform once for all tile corners in this draw.
 	const frame = map_fix.frame;
-	const ignoreRot = ignoreRotationCheckbox.checked;
-	const q = frame.rotation;
-	const m00 = ignoreRot ? 1 : 1 - 2 * (q.y * q.y + q.z * q.z);
-	const m01 = ignoreRot ? 0 : 2 * (q.x * q.y - q.w * q.z);
-	const m10 = ignoreRot ? 0 : 2 * (q.x * q.y + q.w * q.z);
-	const m11 = ignoreRot ? 1 : 1 - 2 * (q.x * q.x + q.z * q.z);
-	const p0 = view.fixedToScreen({x: frame.translation.x, y: frame.translation.y});
-	const s = view.scale;
-	enuToScreenMat = {
-		a:  s * m00, b:  s * m01, e: p0.x,
-		c: -s * m10, d: -s * m11, f: p0.y
-	};
+	enuToScreenMat = getEnuToScreenMatrix(frame);
 
 	const corners = [
 		{ x: 0, y: 0, z: 0 },
@@ -668,6 +682,7 @@ let connect_retry = 0;
 
 //Topic
 function connect(){
+	if (useManualFix) return;
 	const configuration = endpointConfigurationEditor
 		? endpointConfigurationEditor.activeConfiguration : null;
 	if (!configuration) {
@@ -694,6 +709,7 @@ function connect(){
 	update_throttle = new Date("2010-3-2");
 
 	mapSubscription = endpointService.subscribe(configuration, navSatFixMessageType, (message) => {
+		if (useManualFix) return;
 
 		if(new Date() - update_throttle < 4000 || opacitySlider.value == 0.0) //reduces jitter and CPU load in raw receiver mode
 			return;
@@ -744,6 +760,7 @@ function connect(){
 		}
 
 		drawTiles();
+		window.dispatchEvent(new Event("map_georeference_changed"));
 	}, { throttleRate: 100, queueLength: 1 });
 
 	saveSettings();
@@ -786,6 +803,26 @@ function handleGotoPoint(pointX, pointY) {
 		? d : tf.applyRotation(d, frame.rotation, true);
 	const lla = Navsat.enuGroundToLla(displayedLocal.x, displayedLocal.y, enu_origin);
 	publishGotoPoint(lla, enuPos);
+}
+
+function getMapOriginAtClick(event) {
+	if (!map_fix || !enu_origin || !refreshMapFixFrame()) return null;
+
+	// Invert the same planar projection used to place the tiles on screen.
+	const { a, b, c, d, e, f } = getEnuToScreenMatrix(map_fix.frame);
+	const determinant = a * d - b * c;
+	if (Math.abs(determinant) <= Number.EPSILON * view.scale ** 2) return null;
+
+	const rect = canvas.getBoundingClientRect();
+	const x = event.clientX - rect.left - e;
+	const y = event.clientY - rect.top - f;
+	const east = (d * x - b * y) / determinant;
+	const north = (a * y - c * x) / determinant;
+	const { latitude, longitude } = Navsat.enuGroundToLla(east, north, enu_origin);
+	if (![latitude, longitude].every(Number.isFinite)) return null;
+
+	// Tiles use the current fix altitude across the entire map.
+	return { latitude, longitude, altitude: enu_origin.altitude };
 }
 
 function updateStopGotoPointAvailability() {
@@ -962,6 +999,7 @@ stopGotoPointAction.addEventListener("click", () => {
 });
 updateStopGotoPointAvailability();
 let gotoClickPosition = { x: 0, y: 0 };
+let clickedMapOrigin = null;
 
 
 function initialize(){
@@ -979,15 +1017,20 @@ canvas.addEventListener("contextmenu", (event) => {
 	event.stopPropagation();
 	gotoClickPosition = { x: event.clientX, y: event.clientY };
 	updateStopGotoPointAvailability();
-	contextMenu.style.left = `${event.pageX+10}px`;
-    contextMenu.style.top = `${event.pageY+10}px`;
+	clickedMapOrigin = getMapOriginAtClick(event);
+	setMapOriginAction.classList.toggle("menu-item-disabled", !clickedMapOrigin);
+	setMapOriginAction.setAttribute("aria-disabled", String(!clickedMapOrigin));
+	setMapOriginAction.title = clickedMapOrigin ? "" : "A map fix and transform are required";
 	let w = mapPointer.style.width.replace("px", "");
 	let h = mapPointer.style.height.replace("px", "");
 	mapPointer.style.left = `${event.pageX-w/2}px`;
 	mapPointer.style.top = `${event.pageY-h}px`;
-    // Make the menu visible
 	mapPointer.style.display = "block";
-    contextMenu.style.display = "block";
+	contextMenu.style.display = "block";
+	const maxMenuLeft = window.scrollX + window.innerWidth - contextMenu.offsetWidth;
+	const maxMenuTop = window.scrollY + window.innerHeight - contextMenu.offsetHeight;
+	contextMenu.style.left = `${Math.max(window.scrollX, Math.min(event.pageX + 10, maxMenuLeft))}px`;
+	contextMenu.style.top = `${Math.max(window.scrollY, Math.min(event.pageY + 10, maxMenuTop))}px`;
 	view.setInputMovementEnabled(false);
 	contextMenuLocksMapInput = true;
 });
@@ -1031,6 +1074,7 @@ function applyFixedPoint(reportStatus = true) {
 	text_lat.innerText = "Latitude: " + lat.toFixed(8)+"°";
 	text_lon.innerText = "Longitude: " + lon.toFixed(8)+"°";
 	text_alt.innerText = "Altitude: " + alt.toFixed(2)+" m";
+	text_cov.innerText = "Ground Covariance: ?";
 
 	text_frame.innerText = "TF Frame: " + frameId;
 	manualFixFrameInput.value = frameId;
@@ -1050,6 +1094,7 @@ function applyFixedPoint(reportStatus = true) {
 	// The tile corner cache is expressed in the datum's ENU frame. Rebuild it
 	// with the new datum before culling or drawing any tiles.
 	updateFixData();
+	window.dispatchEvent(new Event("map_georeference_changed"));
 	saveSettings();
 	if (!refreshMapFixFrame()) {
 		scheduleDraw();
@@ -1063,7 +1108,7 @@ function applyFixedPoint(reportStatus = true) {
 	return true;
 }
 
-setFixedPointButton.addEventListener("click", () => {
+function applyAndCenterFixedPoint() {
 	closeContextMenu();
 	view.setInputMovementEnabled(true);
 	view.handleDragEnd();
@@ -1071,6 +1116,34 @@ setFixedPointButton.addEventListener("click", () => {
 		centerViewOnFix();
 		settings.flush();
 	}
+}
+
+setFixedPointButton.addEventListener("click", applyAndCenterFixedPoint);
+useTfOriginButton.addEventListener("click", () => {
+	const frameId = manualFixFrameInput.value.trim();
+	const origin = georeferenceModule.frameOriginLla(tf, frameId);
+	if (!origin) {
+		status.setError(`No Earth transform is available for frame "${frameId}".`);
+		return;
+	}
+	const { latitude, longitude, altitude } = origin;
+	fixedPointInput.value = [latitude, longitude, altitude].join(",");
+	ignoreRotationCheckbox.checked = false;
+	applyAndCenterFixedPoint();
+});
+
+setMapOriginAction.addEventListener("click", () => {
+	closeContextMenu();
+	if (!clickedMapOrigin) return;
+
+	const { latitude, longitude, altitude } = clickedMapOrigin;
+	fixedPointInput.value = [latitude, longitude, altitude].join(",");
+	manualFixFrameInput.value = manualFixFrameInput.value.trim() || tf.fixed_frame || "map";
+	setFixSource(true);
+	if (applyFixedPoint()) {
+		centerViewOnFix();
+	}
+	settings.flush();
 });
 
 icon.addEventListener("click", (event) => {
@@ -1126,13 +1199,8 @@ useGotoActionBox.addEventListener("change", () => {
 });
 
 useManualFixBox.addEventListener("change", () => {
-	useManualFix = useManualFixBox.checked;
-	updateFixSourceVisibility();
+	setFixSource(useManualFixBox.checked);
 	saveSettings();
-	if (mapSubscription !== undefined) {
-		mapSubscription.unsubscribe();
-		mapSubscription = undefined;
-	}
 	initialize();
 });
 
@@ -1142,6 +1210,16 @@ await gotoActionEndpointConfigurationEditor.refresh();
 await syncGotoVehicleSelection(vehicleSelectionModule.getSelectedVehicle());
 updateGotoEndpointConfigurationVisibility();
 updateFixSourceVisibility();
+georeferenceModule.registerMapGeoreference("{uniqueID}", () => {
+	if (!canvas.isConnected || !map_fix || !enu_origin || parseFloat(opacitySlider.value) === 0) return null;
+	const frame = tf.getAbsoluteTransform({ frameId: map_fix.frameId, stamp: map_fix.stamp });
+	return frame && { origin: enu_origin, plane: georeferenceModule.horizontalPlane(frame, ignoreRotationCheckbox.checked) };
+});
+window.addEventListener("remove_widget", function removeGeoreference(event) {
+	if (event.uniqueID !== "{uniqueID}") return;
+	georeferenceModule.unregisterMapGeoreference("{uniqueID}");
+	window.removeEventListener("remove_widget", removeGeoreference);
+});
 initialize();
 
 

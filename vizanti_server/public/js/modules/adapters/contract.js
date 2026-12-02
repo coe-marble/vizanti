@@ -29,6 +29,9 @@
 //   protocol-neutral delivery preferences such as throttleRate and queueLength.
 // - publish(instance, configuration, endpoint, outputMessageId, guiMessage)
 //   sends one GUI message
+// - openPublisher(instance, configuration, endpoint, guiMessageType, outputMessageId)
+//   optionally returns { publish(message), close() } for a live topic stream.
+//   publish returns false when disconnected and drops the unsent message.
 // - publishRaw(instance, configuration, endpoint, nativeMessage) sends one
 //   native protocol message without a GUI mapping
 // - call(instance, configuration, endpoint, guiRequest) resolves with one response

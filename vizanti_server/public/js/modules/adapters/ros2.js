@@ -2,7 +2,7 @@ import '../../lib/roslib.min.js';
 import { rosbridge } from '../rosbridge.js';
 import { serverApi } from '../server_api.js';
 import { ENDPOINT_TYPE, assertAdapterContract } from './contract.js';
-import { GUI_MESSAGE_TYPE, createBatteryState, createBool, createEmpty, createFloat, createGridCells, createImage, createImu, createLaserScan, createMarkerArray, createNavSatFix, createOdometry, createOccupancyGrid, createPath, createPointCloud, createPolygon, createPose, createPoseArray, createPoseStamped, createPoseWithCovariance, createRange, createTemperature, createTwist } from '../gui_messages.js';
+import { GUI_MESSAGE_TYPE, createBatteryState, createBool, createEmpty, createFloat, createGridCells, createImage, createImu, createJoy, createLaserScan, createMarkerArray, createNavSatFix, createOdometry, createOccupancyGrid, createPath, createPointCloud, createPolygon, createPose, createPoseArray, createPoseStamped, createPoseWithCovariance, createRange, createTemperature, createTwist } from '../gui_messages.js';
 import { binaryToUint8Array } from './binary.js';
 import { binaryToBase64 } from './encoded_image.js';
 import { createRosTf } from './tf_ros.js';
@@ -254,6 +254,25 @@ const twistMappings = Object.freeze({
 			return {
 				header: { stamp: message.stamp || { sec: 0, nanosec: 0 }, frame_id: message.frameId },
 				twist: { linear: message.linear, angular: message.angular },
+			};
+		},
+	}),
+});
+
+const joyMappings = Object.freeze({
+	"sensor_msgs/msg/Joy": Object.freeze({
+		fromNative(message) {
+			return createJoy({
+				stamp: message.header?.stamp || { sec: 0, nanosec: 0 },
+				axes: Array.from(message.axes),
+				buttons: Array.from(message.buttons),
+			});
+		},
+		toNative(message) {
+			return {
+				header: { stamp: message.stamp, frame_id: "" },
+				axes: message.axes,
+				buttons: message.buttons,
 			};
 		},
 	}),
@@ -538,6 +557,7 @@ function mappingsFor(guiMessageType) {
 	if (guiMessageType === GUI_MESSAGE_TYPE.LASER_SCAN) return laserScanMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.TEMPERATURE) return temperatureMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.TWIST) return twistMappings;
+	if (guiMessageType === GUI_MESSAGE_TYPE.JOY) return joyMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.NAV_SAT_FIX) return navSatFixMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.BATTERY_STATE) return batteryStateMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.POLYGON) return polygonMappings;
@@ -730,6 +750,12 @@ async function runAction(client, endpoint, goal, options) {
 	if (!ros || typeof ros.on !== "function") {
 		throw new TypeError("Rosbridge action operations require an event-capable client.");
 	}
+	function checkConnection() {
+		if (options.requireConnected && (!client.connected || !ros.isConnected)) {
+			throw new Error("The ROS connection is unavailable.");
+		}
+	}
+	checkConnection();
 	installActionEventBridge(ros);
 	const actionId = createActionId();
 	let disposed = false;
@@ -810,6 +836,7 @@ async function runAction(client, endpoint, goal, options) {
 		result,
 		markActive,
 		cancel() {
+			checkConnection();
 			sendActionOperation(ros, {
 				op: "cancel_action_goal",
 				id: actionId,
@@ -1060,6 +1087,41 @@ export function createRos2Adapter({ ROSLIB: roslib, getClient, createTf }) {
 			}));
 			topic.publish(new roslib.Message(mapping.toNative(message)));
 			topic.unadvertise();
+		},
+
+		openPublisher(instance, configuration, endpoint, guiMessageType, outputMessageId) {
+			const mapping = mappingsFor(guiMessageType)?.[outputMessageId];
+			if (!mapping) throw new TypeError("ROS2 endpoint does not support this GUI message type.");
+
+			const client = getClient(instance);
+			const { ros, name: topic, messageType } = createTopicOptions(client, {
+				topic: endpoint.topic,
+				messageType: endpoint.nativeMessageType,
+			});
+			const isConnected = () => client.connected && ros.isConnected;
+			if (!isConnected()) throw new Error("ROS connection is unavailable.");
+
+			const id = `advertise:${topic}:${++ros.idCounter}`;
+			let closed = false;
+			function close() {
+				if (closed) return;
+				closed = true;
+				removeRosListener(ros, "close", close);
+				if (isConnected()) ros.callOnConnection({ op: "unadvertise", id, topic });
+			}
+
+			ros.callOnConnection({ op: "advertise", id, type: messageType, topic, queue_size: 1 });
+			ros.on("close", close);
+			return Object.freeze({
+				publish(message) {
+					// ROSLIB queues messages while offline. Live input must expire on connection loss.
+					if (closed || !isConnected()) return false;
+					if (message?.type !== guiMessageType) throw new TypeError("Unexpected publisher message type.");
+					ros.callOnConnection({ op: "publish", topic, msg: mapping.toNative(message) });
+					return true;
+				},
+				close,
+			});
 		},
 
 		publishRaw(instance, configuration, endpoint, message) {
