@@ -8,8 +8,16 @@
 		<select id="{uniqueID}_controller">
 			<option value="">No controller detected</option>
 		</select>
-		<p class="comment">Plug the controller into this computer and press a controller button while Vizanti is focused.</p>
-		<p>Axes <code id="{uniqueID}_axes">[]</code></p>
+		<p class="comment">Plug the controller into this computer and press a controller button while Vizanti is focused. A Thrustmaster joystick is selected automatically when detected.</p>
+
+		<label for="{uniqueID}_axis_x">Joy axis 0 from:</label>
+		<select id="{uniqueID}_axis_x"></select>
+		<label for="{uniqueID}_axis_y">Joy axis 1 from:</label>
+		<select id="{uniqueID}_axis_y"></select>
+		<p class="comment">Only these two controller axes are published, followed by all buttons.</p>
+
+		<p>Controller axes <code id="{uniqueID}_axes">[]</code></p>
+		<p>Published axes <code id="{uniqueID}_published_axes">[]</code></p>
 		<p>Buttons <code id="{uniqueID}_buttons">[]</code></p>
 
 		<div id="{uniqueID}_endpoint_configuration"></div>
