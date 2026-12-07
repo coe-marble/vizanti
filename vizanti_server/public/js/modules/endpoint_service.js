@@ -185,10 +185,10 @@ export const endpointService = Object.freeze({
 		);
 	},
 
-	call(configuration, request) {
+	call(configuration, request, options = {}) {
 		const resolved = resolve(configuration);
 		return resolved.adapter.call(
-			resolved.instance, configuration.adapterValues || {}, configuration.endpoint, request,
+			resolved.instance, configuration.adapterValues || {}, configuration.endpoint, request, options,
 		);
 	},
 

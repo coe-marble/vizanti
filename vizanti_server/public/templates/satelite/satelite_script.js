@@ -32,10 +32,10 @@ let gotoTopicEndpointConfiguration = null;
 let useGotoAction = false;
 let gotoActionEndpointConfiguration = defaultGotoActionConfiguration();
 let gotoActionEndpointConfigurationEditor;
-let gotoActionSequence = 0;
-let activeGotoAction = null;
-let gotoReplacementPending = false;
+const gotoActions = new Map();
+let stopNavigationPending = false;
 let useManualFix = false;
+let manualOrigin = null;
 let endpointConfigurationEditor;
 let gotoTopicEndpointConfigurationEditor;
 const navSatFixMessageType = guiMessages.GUI_MESSAGE_TYPE.NAV_SAT_FIX;
@@ -116,10 +116,33 @@ function getGotoPointEditor() {
 
 function getGotoPointConfiguration() {
 	const editor = getGotoPointEditor();
-	return editor ? editor.activeConfiguration : null;
+	const configured = editor?.activeConfiguration;
+	const adapter = vehicleSelectionModule.getSelectedVehicle()?.adapterConfiguration;
+	if (adapter?.adapterId !== "ros2") return configured ?? null;
+
+	const fallback = endpointService.createManualConfiguration({
+		adapterId: adapter.adapterId,
+		adapterValues: { ...adapter.values, tfFrame: "" },
+		endpointType: "action",
+		address: "navigate_to_pose",
+		endpointValues: { actionType: "nav2_msgs/action/NavigateToPose" },
+	});
+	const action = fallback.endpoint.action;
+	const namespace = action.slice(0, action.lastIndexOf("/") + 1);
+	const address = configured?.endpoint?.action ?? configured?.endpoint?.topic;
+	if (configured?.adapterId === adapter.adapterId && address?.startsWith(namespace)
+		&& (namespace !== "/" || !address.slice(1).includes("/"))) {
+		if (configured.endpointType === "action" && editor.value.mode === "robotmodel") {
+			// The model frame moves with the vehicle. Keep the clicked goal in the map view frame.
+			return { ...configured, adapterValues: { ...configured.adapterValues, tfFrame: "" } };
+		}
+		return configured;
+	}
+	return fallback;
 }
 
 async function syncGotoVehicleSelection(vehicle) {
+	updateStopGotoPointAvailability();
 	// Robot clicks feed the destination editors; configuring an endpoint never
 	// changes which robot is selected on the map.
 	const editors = [gotoTopicEndpointConfigurationEditor, gotoActionEndpointConfigurationEditor];
@@ -282,10 +305,22 @@ if(settings.hasOwnProperty("{uniqueID}")){
 		copyright = "";
 
 	tileServerString.value = server_url;
-	const savedFixParts = (loaded_data.fixed_point || "0.0,0.0,0.0").split(",");
-	const legacyFrame = savedFixParts.length === 4 ? savedFixParts.shift().trim() : "";
-	manualFixFrameInput.value = loaded_data.manual_fix_frame_id || legacyFrame || tf.fixed_frame || "map";
-	fixedPointInput.value = savedFixParts.join(",");
+	manualOrigin = loaded_data.manual_origin ?? null;
+	if (manualOrigin) {
+		const { latitude, longitude, altitude } = manualOrigin.datum;
+		manualFixFrameInput.value = manualOrigin.frameId;
+		fixedPointInput.value = [latitude, longitude, altitude].join(",");
+	} else {
+		const fixParts = (loaded_data.fixed_point || "0.0,0.0,0.0").split(",");
+		const legacyFrame = fixParts.length === 4 ? fixParts.shift().trim() : "";
+		const frameId = loaded_data.manual_fix_frame_id || legacyFrame || tf.fixed_frame || "map";
+		manualFixFrameInput.value = frameId;
+		fixedPointInput.value = fixParts.join(",");
+		const [latitude, longitude, altitude] = fixParts.map(value => parseFloat(value));
+		if (fixParts.length === 3 && [latitude, longitude, altitude].every(Number.isFinite)) {
+			manualOrigin = { frameId, position: { x: 0, y: 0, z: 0 }, datum: { latitude, longitude, altitude } };
+		}
+	}
 
 	smoothingCheckbox.checked = loaded_data.smoothing;
 	ignoreRotationCheckbox.checked = loaded_data.ignore_rotation ?? false;
@@ -302,8 +337,7 @@ function saveSettings(){
 		use_goto_action: useGotoAction,
 		goto_action_endpoint_configuration: gotoActionEndpointConfiguration,
 		use_manual_fix: useManualFix,
-		fixed_point: fixedPointInput.value,
-		manual_fix_frame_id: manualFixFrameInput.value,
+		manual_origin: manualOrigin,
 		server_url: server_url,
 		opacity: opacitySlider.value,
 		smoothing: smoothingCheckbox.checked,
@@ -312,11 +346,21 @@ function saveSettings(){
 	settings.save();
 }
 
+function getMapFixTransform(fix) {
+	const transform = tf.getAbsoluteTransform({ frameId: fix.frameId, stamp: fix.stamp });
+	if (!transform || !fix.position) return transform;
+	// The saved anchor is relative to the fix frame. Resolve it in the current view frame.
+	const { translation, rotation } = transform;
+	const offset = tf.applyRotation(fix.position, rotation, false);
+	return {
+		translation: { x: translation.x + offset.x, y: translation.y + offset.y, z: translation.z + offset.z },
+		rotation,
+	};
+}
+
 function refreshMapFixFrame(){
 	if (!map_fix) return false;
-	map_fix.frame = tf.getAbsoluteTransform({
-		frame_id: map_fix.frameId, stamp: map_fix.stamp,
-	});
+	map_fix.frame = getMapFixTransform(map_fix);
 	if (!map_fix.frame) {
 		status.setError(`Required transform frame "${map_fix.frameId}" not found.`);
 		return false;
@@ -781,28 +825,30 @@ function updateFixData(){
 }
 
 function handleGotoPoint(pointX, pointY) {
+	const configuration = getGotoPointConfiguration();
+	if (!configuration?.endpoint) return;
+	const rect = canvas.getBoundingClientRect();
+	const mapPoint = view.screenToFixed({ x: pointX - rect.left, y: pointY - rect.top });
+	if (configuration.endpointType === "action") {
+		void publishGotoPoint(configuration, mapPoint);
+		return;
+	}
 	if (!map_fix || !enu_origin) {
 		status.setError("No map fix available for Go To Point.");
 		return;
 	}
 	if (!refreshMapFixFrame()) return;
-	const rect = canvas.getBoundingClientRect();
-
-	// extract lat lon from screen coordinates
-	const screenPos = { x: pointX - rect.left, y: pointY - rect.top };
-	const enuPos = view.screenToFixed(screenPos);
-
 	const frame = map_fix.frame;
 	const d = {
-		x: enuPos.x - frame.translation.x,
-		y: enuPos.y - frame.translation.y,
+		x: mapPoint.x - frame.translation.x,
+		y: mapPoint.y - frame.translation.y,
 		z: -frame.translation.z
 	};
 
 	const displayedLocal = ignoreRotationCheckbox.checked
 		? d : tf.applyRotation(d, frame.rotation, true);
 	const lla = Navsat.enuGroundToLla(displayedLocal.x, displayedLocal.y, enu_origin);
-	publishGotoPoint(lla, enuPos);
+	void publishGotoPoint(configuration, mapPoint, lla);
 }
 
 function getMapOriginAtClick(event) {
@@ -825,25 +871,31 @@ function getMapOriginAtClick(event) {
 	return { latitude, longitude, altitude: enu_origin.altitude };
 }
 
-function updateStopGotoPointAvailability() {
-	const available = gotoReplacementPending || (activeGotoAction !== null && !activeGotoAction.cancelRequested);
-	stopGotoPointAction.classList.toggle("menu-item-disabled", !available);
-	stopGotoPointAction.setAttribute("aria-disabled", String(!available));
-	stopGotoPointAction.title = gotoReplacementPending ? "Cancel the pending Go To Point goal"
-		: activeGotoAction === null ? "No Go To Point action in progress"
-		: activeGotoAction.cancelRequested ? "Waiting for cancellation"
-			: "Cancel the Go To Point action in progress";
+function localGotoActionsToStop(vehicle) {
+	const active = [...gotoActions.values()].filter(state =>
+		state.replacementPending || (state.active && !state.active.cancelRequested));
+	return vehicle ? active.filter(state => state.vehicleId === vehicle.id) : active.slice(-1);
 }
 
-async function cancelGotoAction(record) {
+function updateStopGotoPointAvailability() {
+	const vehicle = vehicleSelectionModule.getSelectedVehicle();
+	const hasLocalGoal = localGotoActionsToStop(vehicle).length > 0;
+	const available = !stopNavigationPending && (hasLocalGoal || vehicle?.adapterConfiguration?.adapterId === "ros2");
+	stopGotoPointAction.classList.toggle("menu-item-disabled", !available);
+	stopGotoPointAction.setAttribute("aria-disabled", String(!available));
+	stopGotoPointAction.title = stopNavigationPending ? "Waiting for cancellation"
+		: available ? "Cancel navigation" : "Select a vehicle to stop navigation";
+}
+
+async function cancelGotoAction(state, record) {
 	if (!record.handle) return true;
 	try {
 		await record.handle.cancel();
-		if (activeGotoAction === record) status.setOK("Go To Point cancellation requested.");
+		if (state.active === record) status.setOK("Go To Point cancellation requested.");
 		return true;
 	} catch (error) {
 		record.cancelRequested = false;
-		if (activeGotoAction === record) {
+		if (state.active === record) {
 			status.setError(`Could not stop Go To Point: ${error.message}`);
 			updateStopGotoPointAvailability();
 		}
@@ -851,25 +903,67 @@ async function cancelGotoAction(record) {
 	}
 }
 
-async function stopGotoPoint(cancelReplacement = true) {
-	if (cancelReplacement && gotoReplacementPending) {
-		gotoReplacementPending = false;
-		++gotoActionSequence;
+async function stopGotoPoint(state, cancelReplacement = true) {
+	if (cancelReplacement && state.replacementPending) {
+		state.replacementPending = false;
+		++state.sequence;
 		status.setOK("Pending Go To Point goal cancelled.");
 		updateStopGotoPointAvailability();
 	}
-	const record = activeGotoAction;
+	const record = state.active;
 	if (!record || record.cancelRequested) return true;
 	record.cancelRequested = true;
 	updateStopGotoPointAvailability();
 	// If submission is still pending, cancel as soon as its handle arrives.
-	return cancelGotoAction(record);
+	return cancelGotoAction(state, record);
+}
+
+async function stopSelectedNavigation() {
+	if (stopNavigationPending || stopGotoPointAction.getAttribute("aria-disabled") === "true") return;
+	const vehicle = vehicleSelectionModule.getSelectedVehicle();
+	const adapter = vehicle?.adapterConfiguration;
+	const localActions = localGotoActionsToStop(vehicle);
+	stopNavigationPending = true;
+	updateStopGotoPointAvailability();
+	try {
+		const localStops = localActions.map(state => stopGotoPoint(state));
+		if (adapter?.adapterId !== "ros2") {
+			await Promise.all(localStops);
+			return;
+		}
+		// A zero goal ID and timestamp cancel active goals on each named Nav2 server.
+		const request = { goal_info: { goal_id: { uuid: Array(16).fill(0) }, stamp: { sec: 0, nanosec: 0 } } };
+		const cancelServices = ["navigate_to_pose", "navigate_through_poses"].map(async action => {
+			const configuration = endpointService.createManualConfiguration({
+				adapterId: adapter.adapterId,
+				adapterValues: adapter.values,
+				endpointType: "service",
+				address: `${action}/_action/cancel_goal`,
+				endpointValues: { serviceType: "action_msgs/srv/CancelGoal" },
+			});
+			return endpointService.call(configuration, request, { requireConnected: true });
+		});
+		const [results] = await Promise.all([Promise.allSettled(cancelServices), Promise.all(localStops)]);
+		if (results.some(result => result.status === "fulfilled" && result.value?.goals_canceling?.length)) {
+			status.setOK(`Navigation cancellation requested for ${vehicle.name}.`);
+		} else if (results.every(result => result.status === "rejected")) {
+			status.setError(`Could not reach ${vehicle.name} navigation servers: ${results[0].reason}`);
+		} else if (!localActions.length) {
+			status.setWarn(`No navigation goal accepted cancellation for ${vehicle.name}.`);
+		}
+	} catch (error) {
+		status.setError(`Could not stop navigation: ${error.message}`);
+	} finally {
+		stopNavigationPending = false;
+		updateStopGotoPointAvailability();
+	}
 }
 
 function getGotoPose(configuration, mapPoint, stamp) {
 	const configuredFrame = configuration.adapterValues && configuration.adapterValues.tfFrame;
 	const frameId = typeof configuredFrame === "string" && configuredFrame.trim()
 		? configuredFrame.trim() : tf.fixed_frame;
+	if (!frameId) throw new Error("Select a map view frame for Go To Point.");
 	let position = { x: mapPoint.x, y: mapPoint.y, z: Number.isFinite(mapPoint.z) ? mapPoint.z : 0 };
 	let orientation = { x: 0, y: 0, z: 0, w: 1 };
 	if (frameId !== tf.fixed_frame) {
@@ -888,31 +982,32 @@ function getGotoPose(configuration, mapPoint, stamp) {
 	return guiMessages.createPose({ frameId, stamp, position, orientation });
 }
 
-async function publishGotoPoint(lla, mapPoint) {
-	const configuration = getGotoPointConfiguration();
-	if (!configuration || !configuration.endpoint) {
-		status.setError("No Go To Point endpoint configured.");
-		return;
-	}
-
+async function publishGotoPoint(configuration, mapPoint, lla) {
 	const now = Date.now();
 	let stamp = { sec: Math.floor(now / 1000), nanosec: (now % 1000) * 1e6 };
 	try {
-		if (useGotoAction) {
+		if (configuration.endpointType === "action") {
 			let pose = getGotoPose(configuration, mapPoint, stamp);
-			const sequence = ++gotoActionSequence;
-			if (activeGotoAction || gotoReplacementPending) {
-				gotoReplacementPending = true;
-				if (!await stopGotoPoint(false)) {
-					if (sequence === gotoActionSequence) gotoReplacementPending = false;
+			const address = configuration.endpoint.action;
+			const vehicleId = vehicleSelectionModule.getSelectedVehicle()?.id ?? null;
+			const state = gotoActions.get(address) ?? { sequence: 0, active: null, replacementPending: false };
+			state.vehicleId = vehicleId;
+			// With no selected vehicle, Stop targets the most recent local Go To Point.
+			gotoActions.delete(address);
+			gotoActions.set(address, state);
+			const sequence = ++state.sequence;
+			if (state.active || state.replacementPending) {
+				state.replacementPending = true;
+				if (!await stopGotoPoint(state, false)) {
+					if (sequence === state.sequence) state.replacementPending = false;
 					updateStopGotoPointAvailability();
 					return;
 				}
-				if (sequence !== gotoActionSequence) return;
+				if (sequence !== state.sequence) return;
 				status.setOK("Waiting one second before sending the new Go To Point goal.");
 				await new Promise(resolve => setTimeout(resolve, 1000));
-				if (sequence !== gotoActionSequence) return;
-				gotoReplacementPending = false;
+				if (sequence !== state.sequence) return;
+				state.replacementPending = false;
 				// The robot may have moved during cancellation; use a fresh pose
 				// transform and timestamp when expressing the clicked map point.
 				const refreshedNow = Date.now();
@@ -921,9 +1016,9 @@ async function publishGotoPoint(lla, mapPoint) {
 			}
 			// Rapid updates can overlap while cancellation is being sent.
 			// Start only the most recently requested replacement.
-			if (sequence !== gotoActionSequence) return;
+			if (sequence !== state.sequence) return;
 			const record = { handle: null, cancelRequested: false };
-			activeGotoAction = record;
+			state.active = record;
 			updateStopGotoPointAvailability();
 			try {
 				const action = await endpointService.runAction(configuration, {
@@ -933,17 +1028,18 @@ async function publishGotoPoint(lla, mapPoint) {
 					},
 					behavior_tree: "",
 				}, {
+					requireConnected: true,
 					onGoalAccepted() {
-						if (activeGotoAction === record && !record.cancelRequested) {
+						if (state.active === record && !record.cancelRequested) {
 							status.setOK("Go To Point goal accepted.");
 						}
 					},
 				});
 				record.handle = action;
-				if (record.cancelRequested) await cancelGotoAction(record);
-				else if (activeGotoAction === record) status.setOK("Go To Point goal sent.");
+				if (record.cancelRequested) await cancelGotoAction(state, record);
+				else if (state.active === record) status.setOK("Go To Point goal sent.");
 				const result = await action.result;
-				if (activeGotoAction !== record) return;
+				if (state.active !== record) return;
 				if (result.status === 4) status.setOK("Go To Point completed.");
 				else if (result.status === 5) status.setOK("Go To Point cancelled.");
 				else {
@@ -951,10 +1047,11 @@ async function publishGotoPoint(lla, mapPoint) {
 					status.setError(`Go To Point ended with action status ${result.status}.${detail ? ` ${detail}` : ""}`);
 				}
 			} catch (error) {
-				if (activeGotoAction === record) status.setError(`Go To Point failed: ${error.message}`);
+				if (state.active === record) status.setError(`Go To Point failed: ${error.message}`);
 			} finally {
-				if (activeGotoAction === record) {
-					activeGotoAction = null;
+				if (state.active === record) {
+					state.active = null;
+					if (!state.replacementPending) gotoActions.delete(address);
 					updateStopGotoPointAvailability();
 				}
 			}
@@ -988,13 +1085,11 @@ async function publishGotoPoint(lla, mapPoint) {
 
 
 gotoPointAction.addEventListener("click", () => {
-	if (getGotoPointConfiguration()?.endpoint) {
-		handleGotoPoint(gotoClickPosition.x, gotoClickPosition.y);
-	}
+	handleGotoPoint(gotoClickPosition.x, gotoClickPosition.y);
 	closeContextMenu();
 });
 stopGotoPointAction.addEventListener("click", () => {
-	void stopGotoPoint();
+	void stopSelectedNavigation();
 	closeContextMenu();
 });
 updateStopGotoPointAvailability();
@@ -1016,6 +1111,7 @@ canvas.addEventListener("contextmenu", (event) => {
 	event.preventDefault();
 	event.stopPropagation();
 	gotoClickPosition = { x: event.clientX, y: event.clientY };
+	updateGotoPointAvailability();
 	updateStopGotoPointAvailability();
 	clickedMapOrigin = getMapOriginAtClick(event);
 	setMapOriginAction.classList.toggle("menu-item-disabled", !clickedMapOrigin);
@@ -1036,10 +1132,13 @@ canvas.addEventListener("contextmenu", (event) => {
 });
 
 
-canvas.addEventListener("click", (event) => {
-	// Hide the menu when clicking anywhere else
-	closeContextMenu();
-});
+function dismissContextMenuOnOutsidePress(event) {
+	if (contextMenuLocksMapInput && !contextMenu.contains(event.target)) {
+		closeContextMenu();
+	}
+}
+
+document.addEventListener("pointerdown", dismissContextMenuOnOutsidePress, true);
 
 
 function applyFixedPoint(reportStatus = true) {
@@ -1081,13 +1180,14 @@ function applyFixedPoint(reportStatus = true) {
 	fixedPointInput.value = parts.map(part => part.trim()).join(",");
 
 	const stamp = { sec: 0, nanosec: 0 };
+	const position = manualOrigin?.frameId === frameId ? manualOrigin.position : { x: 0, y: 0, z: 0 };
+	manualOrigin = { frameId, position, datum: { latitude: lat, longitude: lon, altitude: alt } };
 
 	map_fix = {
 		frameId,
+		position,
 		stamp,
-		latitude: lat,
-		longitude: lon,
-		altitude: alt,
+		...manualOrigin.datum,
 		positionCovariance: [0,0,0,0,0,0,0,0,0],
 		positionCovarianceType: 0
 	};
@@ -1127,6 +1227,7 @@ useTfOriginButton.addEventListener("click", () => {
 		return;
 	}
 	const { latitude, longitude, altitude } = origin;
+	manualOrigin = { frameId, position: { x: 0, y: 0, z: 0 }, datum: origin };
 	fixedPointInput.value = [latitude, longitude, altitude].join(",");
 	ignoreRotationCheckbox.checked = false;
 	applyAndCenterFixedPoint();
@@ -1212,11 +1313,13 @@ updateGotoEndpointConfigurationVisibility();
 updateFixSourceVisibility();
 georeferenceModule.registerMapGeoreference("{uniqueID}", () => {
 	if (!canvas.isConnected || !map_fix || !enu_origin || parseFloat(opacitySlider.value) === 0) return null;
-	const frame = tf.getAbsoluteTransform({ frameId: map_fix.frameId, stamp: map_fix.stamp });
+	const frame = getMapFixTransform(map_fix);
 	return frame && { origin: enu_origin, plane: georeferenceModule.horizontalPlane(frame, ignoreRotationCheckbox.checked) };
 });
 window.addEventListener("remove_widget", function removeGeoreference(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
+	closeContextMenu();
+	document.removeEventListener("pointerdown", dismissContextMenuOnOutsidePress, true);
 	georeferenceModule.unregisterMapGeoreference("{uniqueID}");
 	window.removeEventListener("remove_widget", removeGeoreference);
 });

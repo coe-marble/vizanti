@@ -34,7 +34,7 @@
 //   publish returns false when disconnected and drops the unsent message.
 // - publishRaw(instance, configuration, endpoint, nativeMessage) sends one
 //   native protocol message without a GUI mapping
-// - call(instance, configuration, endpoint, guiRequest) resolves with one response
+// - call(instance, configuration, endpoint, guiRequest, options) resolves with one response
 // - runAction(instance, configuration, endpoint, goal, options) starts an
 //   adapter-owned action and returns its cancellation and result lifecycle.
 // - recordingStatus(instance, configuration) returns the active recording state

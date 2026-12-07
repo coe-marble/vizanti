@@ -29,6 +29,7 @@ let status = new Status(
 
 let fixed_frame = tf.fixed_frame;
 let missionReference = null;
+let missionVisible = true;
 let drawProjection;
 let base_link_frame = find_base_frame();
 let mode = "IDLE";
@@ -230,6 +231,7 @@ if(settings.hasOwnProperty("{uniqueID}")){
 	useNavigateThroughPoses = loaded_data.use_navigate_through_poses ?? false;
 	points = loaded_data.points ?? [];
 	missionReference = loaded_data.mission_georeference ?? null;
+	missionVisible = loaded_data.mission_visible !== false;
 	fixed_frame = loaded_data.fixed_frame ?? tf.fixed_frame;
 	base_link_frame = loaded_data.base_link_frame ?? "base_link";
 
@@ -258,6 +260,7 @@ function saveSettings(){
 		use_navigate_through_poses: useNavigateThroughPoses,
 		fixed_frame: fixed_frame,
 		mission_georeference: missionReference,
+		mission_visible: missionVisible,
 		base_link_frame: base_link_frame,
 		points: points,
 		start_closest: startCheckbox.checked,
@@ -267,9 +270,12 @@ function saveSettings(){
 }
 
 function getMissionProjection(capture = false) {
-	if (capture && !missionReference) {
-		missionReference = georeferenceModule.captureMissionReference(tf, fixed_frame);
-		if (missionReference) saveSettings();
+	if (capture) {
+		const reference = georeferenceModule.captureMissionReference(tf, fixed_frame, missionReference);
+		if (reference !== missionReference) {
+			missionReference = reference;
+			saveSettings();
+		}
 	}
 	return georeferenceModule.missionProjection(missionReference, tf, fixed_frame);
 }
@@ -433,6 +439,7 @@ async function sendNavigateThroughPoses(pointlist) {
 	if (!configuration) {
 		return;
 	}
+	const goal = navigateThroughPosesGoal(pointlist);
 
 	try {
 		if (activeNavigateThroughPosesAction !== null) {
@@ -445,7 +452,7 @@ async function sendNavigateThroughPoses(pointlist) {
 
 		const action = await endpointService.runAction(
 			configuration,
-			navigateThroughPosesGoal(pointlist),
+			goal,
 			{
 				onGoalAccepted() {
 					status.setOK("NavigateThroughPoses mission accepted.");
@@ -576,10 +583,11 @@ function drawWaypoints() {
     ctx.clearRect(0, 0, wid, hei);
 
 	drawProjection = getMissionProjection(points.length > 0);
+	if (!missionVisible && !active) return;
 	const transformAvailable = drawProjection.canDisplay;
 	if (!transformAvailable) {
 		if (missionReference) {
-			status.setWarn("The route’s geographic reference is unavailable in this view.");
+			status.setWarn("The route frame is unavailable in this view.");
 			return;
 		}
 		status.setWarn("Fixed transform is unavailable; rendering waypoints in the current view.");
@@ -1123,6 +1131,7 @@ window.addEventListener("map_georeference_changed", drawWaypoints);
 window.addEventListener("remove_widget", function removeWaypointGeoreference(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
 	if (mode !== "IDLE") setMode("IDLE");
+	document.removeEventListener("click", dismissDropdownOnOutsideClick, true);
 	window.removeEventListener("map_georeference_changed", drawWaypoints);
 	window.removeEventListener("remove_widget", removeWaypointGeoreference);
 });
@@ -1210,6 +1219,7 @@ const fixedFrameBox = document.getElementById("{uniqueID}_fixed_frame");
 const baseLinkFrameBox = document.getElementById("{uniqueID}_base_link_frame");
 
 fixedFrameBox.addEventListener("change", (event) => {
+	getMissionProjection(points.length > 0);
 	fixed_frame = fixedFrameBox.value;
 	drawWaypoints();
 	saveSettings();
@@ -1310,15 +1320,26 @@ refreshFrames();
 //dropdown stuff
 
 function dropdown_visibility(open){
-	if(open)
+	if(open){
+		drop_visibility.querySelector("span").textContent = missionVisible ? "Hide on map" : "Show on map";
+		drop_visibility.querySelector("path[visibility]").setAttribute("visibility", missionVisible ? "hidden" : "visible");
 		dropdown.style.display = "block";
-	else
+	}else{
 		dropdown.style.display = "none";
+	}
+}
+
+function setMissionVisible(visible) {
+	missionVisible = visible;
+	icon.classList.toggle("mission-hidden", !missionVisible);
+	saveSettings();
+	drawWaypoints();
 }
 
 // Toggle dropdown on click
 icon.addEventListener("click", (event) => {
 	event.stopPropagation();
+	if (event.detail > 1) return;
 
 	if(mode != "IDLE"){
 		setMode("IDLE");
@@ -1343,18 +1364,37 @@ icon.addEventListener("click", (event) => {
 	}
 });
 
-// Close dropdown when clicking outside
-document.addEventListener("click", (event) => {
+icon.addEventListener("dblclick", (event) => {
+	event.stopPropagation();
+	dropdown_visibility(false);
+	setMissionVisible(true);
+	if (points.length === 0) return;
+	const projection = getMissionProjection();
+	if (!view.centerOnPoints(points.map(point => projection.toView(point)))) {
+		status.setWarn("The route frame is unavailable in this view.");
+	}
+});
+
+function dismissDropdownOnOutsideClick(event) {
 	if (!dropdown.contains(event.target) && !icon.contains(event.target)) {
 		dropdown_visibility(false);
 	}
-});
+}
+
+// Capture the click before another widget icon can stop propagation.
+document.addEventListener("click", dismissDropdownOnOutsideClick, true);
 
 const drop_start = document.getElementById("{uniqueID}_sendAction");
 const drop_stop = document.getElementById("{uniqueID}_stopAction");
 const drop_xy = document.getElementById("{uniqueID}_editXY");
 const drop_z = document.getElementById("{uniqueID}_editZ");
+const drop_visibility = document.getElementById("{uniqueID}_toggle_visibility");
 const drop_config = document.getElementById("{uniqueID}_config");
+
+drop_visibility.addEventListener("click", () => {
+	setMissionVisible(!missionVisible);
+	dropdown_visibility(false);
+});
 
 drop_start.addEventListener("click", (event) => {
 	if(startCheckbox.checked)
@@ -1391,6 +1431,7 @@ navigateThroughPosesCheckbox.addEventListener("change", () => {
 	saveSettings();
 });
 
+icon.classList.toggle("mission-hidden", !missionVisible);
 resizeScreen();
 
 console.log("Waypoints Widget Loaded {uniqueID}")

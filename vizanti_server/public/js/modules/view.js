@@ -88,6 +88,28 @@ export class View {
 		this.sendUpdateEvent();
 	}
 
+	centerOnPoints(points) {
+		let minX = Infinity;
+		let maxX = -Infinity;
+		let minY = Infinity;
+		let maxY = -Infinity;
+		for (const point of points) {
+			if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) continue;
+			minX = Math.min(minX, point.x);
+			maxX = Math.max(maxX, point.x);
+			minY = Math.min(minY, point.y);
+			maxY = Math.max(maxY, point.y);
+		}
+		if (minX === Infinity) return false;
+
+		// The view stores its vertical center with screen-space sign.
+		this.center = { x: (minX + maxX) / 2, y: -(minY + maxY) / 2 };
+		settings.view.center = this.center;
+		settings.save();
+		this.sendUpdateEvent();
+		return true;
+	}
+
 	fixedToScreen(coords) {
 		return {
 			x: (coords.x - this.center.x) * this.scale + window.innerWidth / 2,

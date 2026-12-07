@@ -30,6 +30,7 @@ let status = new Status(
 
 let fixed_frame = tf.fixed_frame;
 let missionReference = null;
+let missionVisible = true;
 let drawProjection;
 let base_link_frame = find_base_frame();
 let seq = 0;
@@ -66,7 +67,6 @@ const turnaroundBox = document.getElementById("{uniqueID}_turnaround");
 const crosshatchCheckbox = document.getElementById("{uniqueID}_crosshatch");
 const directTransitCheckbox = document.getElementById("{uniqueID}_directtransit");
 const navigationCheckbox = document.getElementById("{uniqueID}_use_navigate_through_poses");
-const outputCoordinatesBox = document.getElementById("{uniqueID}_output_coordinates");
 const topicConfigurationContainer = document.getElementById("{uniqueID}_endpoint_configuration");
 const navigationConfigurationContainer = document.getElementById("{uniqueID}_navigation_endpoint");
 
@@ -126,9 +126,9 @@ if(settings.hasOwnProperty("{uniqueID}")){
 	navigationConfiguration = loaded_data.navigate_through_poses_endpoint_configuration
 		?? defaultNavigationConfiguration(loaded_data.follow_path_endpoint_configuration);
 	navigationCheckbox.checked = loaded_data.use_navigate_through_poses ?? loaded_data.use_follow_path ?? false;
-	outputCoordinatesBox.value = loaded_data.output_coordinates === "vehicle_map" ? "vehicle_map" : "geographic";
 	polygon = loaded_data.polygon ?? [];
 	missionReference = loaded_data.mission_georeference ?? null;
+	missionVisible = loaded_data.mission_visible !== false;
 	start_marker = loaded_data.start_marker ?? null;
 	end_marker = loaded_data.end_marker ?? null;
 	fixed_frame = loaded_data.fixed_frame ?? tf.fixed_frame;
@@ -157,9 +157,9 @@ function saveSettings(){
 		endpoint_configuration: endpointConfiguration,
 		navigate_through_poses_endpoint_configuration: navigationConfiguration,
 		use_navigate_through_poses: navigationCheckbox.checked,
-		output_coordinates: outputCoordinatesBox.value,
 		fixed_frame: fixed_frame,
 		mission_georeference: missionReference,
+		mission_visible: missionVisible,
 		base_link_frame: base_link_frame,
 		polygon: polygon,
 		start_marker: start_marker,
@@ -174,15 +174,14 @@ function saveSettings(){
 }
 
 function getMissionProjection(capture = false) {
-	if (capture && !missionReference) {
-		missionReference = georeferenceModule.captureMissionReference(tf, fixed_frame);
-		if (missionReference) saveSettings();
+	if (capture) {
+		const reference = georeferenceModule.captureMissionReference(tf, fixed_frame, missionReference);
+		if (reference !== missionReference) {
+			missionReference = reference;
+			saveSettings();
+		}
 	}
 	return georeferenceModule.missionProjection(missionReference, tf, fixed_frame);
-}
-
-function outputCoordinateOptions() {
-	return { useEarth: outputCoordinatesBox.value === "geographic" };
 }
 
 function getPublishTopic() {
@@ -405,7 +404,7 @@ function update(){
 
 	if(polygon.length >= 3 && (!start_marker || !end_marker)){
 		const origin = { x: 0, y: 0, z: 0 };
-		const robot = getMissionProjection(true).fromFrame(origin, base_link_frame, outputCoordinateOptions()) ?? origin;
+		const robot = getMissionProjection(true).fromFrame(origin, base_link_frame) ?? origin;
 
 		const marker_offset = Math.max(parseFloat(spacingBox.value) || 2, 0.05);
 
@@ -434,8 +433,7 @@ function update(){
 
 function buildSurveyPath(pointlist) {
 	const projection = getMissionProjection(pointlist.length > 0);
-	const coordinateOptions = outputCoordinateOptions();
-	const positions = pointlist.map(point => projection.toFrame(point, fixed_frame, coordinateOptions));
+	const positions = pointlist.map(point => projection.toFrame(point));
 	if (positions.some(point => !point || ![point.x, point.y, point.z].every(Number.isFinite))) {
 		const savedFrame = missionReference?.frameId ?? fixed_frame;
 		throw new Error(`Could not project the survey from "${savedFrame}" into "${fixed_frame}". Check the output frame and TF connection.`);
@@ -567,10 +565,11 @@ function screenToPoint(click){
 	return getMissionProjection(true).fromView(view.screenToFixed(click));
 }
 
-const POLY_COLOR = "#69A2FF";
-const POLY_EDGE_COLOR = "rgba(90, 130, 200, 0.95)";
-const SURVEY_COLOR = "#6FA8DC";
-const SURVEY_DARK = "#2c4a6e";
+const POLY_COLOR = "#ffae5d";
+const POLY_EDGE_COLOR = "rgba(229, 123, 43, 0.95)";
+const SURVEY_COLOR = "#ff9a42";
+const SURVEY_ACTIVE_COLOR = "#ffcb96";
+const SURVEY_DARK = "#5c2e0d";
 const TRANSIT_COLOR = "rgba(200, 200, 200, 0.75)";
 const START_COLOR = "#3ecf5e";
 const END_COLOR = "#e0483e";
@@ -634,6 +633,7 @@ function drawSurvey(){
 	ctx.clearRect(0, 0, wid, hei);
 
 	drawProjection = getMissionProjection(polygon.length > 0);
+	if (!missionVisible && !active) return;
 	if(!drawProjection.canDisplay){
 		status.setError("The survey frame is unavailable in this view.");
 		return;
@@ -647,7 +647,7 @@ function drawSurvey(){
 	// stacked translucent fills: one layer for the turnaround area, another on the polygon itself
 	const turnaround = Math.max(parseFloat(turnaroundBox.value) || 0, 0);
 	if(polygon.length >= 3){
-		ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
+		ctx.fillStyle = "rgba(255, 154, 66, 0.12)";
 
 		if(turnaround > 0){
 			const outer = offsetPolygon(getCCWPolygon(polygon), turnaround).map(pointToScreen);
@@ -663,7 +663,7 @@ function drawSurvey(){
 		ctx.fill();
 	}
 
-	// polygon edges, dark blue dashed
+	// Dashed polygon boundary.
 	if(viewPoly.length >= 2){
 		ctx.strokeStyle = POLY_EDGE_COLOR;
 		ctx.lineWidth = 3;
@@ -679,7 +679,7 @@ function drawSurvey(){
 	if(survey_points.length >= 2){
 		const viewSurvey = survey_points.map(pointToScreen);
 
-		const pathColor = active ? "rgba(255,255,255,0.9)" : SURVEY_COLOR;
+		const pathColor = active ? SURVEY_ACTIVE_COLOR : SURVEY_COLOR;
 		ctx.lineWidth = 2.5;
 		ctx.lineJoin = "round";
 		for (let i = 0; i < viewSurvey.length - 1; i++) {
@@ -692,7 +692,7 @@ function drawSurvey(){
 
 		// direction ticks halfway along each segment
 		for (let i = 0; i < viewSurvey.length - 1; i++) {
-			ctx.fillStyle = survey_points[i+1].transit ? TRANSIT_COLOR : (active ? "white" : SURVEY_COLOR);
+			ctx.fillStyle = survey_points[i+1].transit ? TRANSIT_COLOR : pathColor;
 			const a = viewSurvey[i];
 			const b = viewSurvey[i+1];
 			const len = Math.hypot(b.x - a.x, b.y - a.y);
@@ -720,7 +720,7 @@ function drawSurvey(){
 			ctx.arc(p.x, p.y, 4.5, 0, 2 * Math.PI, false);
 		}
 		ctx.fill();
-		ctx.fillStyle = active ? "white" : SURVEY_COLOR;
+		ctx.fillStyle = pathColor;
 		ctx.beginPath();
 		for (const p of viewSurvey) {
 			ctx.moveTo(p.x + 3, p.y);
@@ -769,12 +769,12 @@ function drawSurvey(){
 			ctx.beginPath();
 			ctx.arc(pos.x, pos.y, 9, 0, 2 * Math.PI, false);
 			ctx.fill();
-			ctx.fillStyle = active ? "white" : SURVEY_COLOR;
+			ctx.fillStyle = active ? SURVEY_ACTIVE_COLOR : SURVEY_COLOR;
 			ctx.fillText(index + 1, pos.x, pos.y + 4);
 		});
 	}
 
-	const nodeColor = active ? "white" : POLY_COLOR;
+	const nodeColor = active ? SURVEY_ACTIVE_COLOR : POLY_COLOR;
 	viewPoly.forEach((pos, index) => {
 		drawNode(pos, nodeColor, mode == "Z" ? formatZ(polygon[index].z)+"m" : "", 0.6);
 	});
@@ -998,6 +998,7 @@ window.addEventListener("remove_widget", function removeSurvey(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
 	if (activeNavigation) void cancelNavigation();
 	if (mode !== "IDLE") setMode("IDLE");
+	document.removeEventListener("click", dismissDropdownOnOutsideClick, true);
 	worker_thread.terminate();
 	window.removeEventListener("map_georeference_changed", drawSurvey);
 	window.removeEventListener("remove_widget", removeSurvey);
@@ -1086,6 +1087,7 @@ const fixedFrameBox = document.getElementById("{uniqueID}_fixed_frame");
 const baseLinkFrameBox = document.getElementById("{uniqueID}_base_link_frame");
 
 fixedFrameBox.addEventListener("change", (event) => {
+	getMissionProjection(polygon.length > 0);
 	fixed_frame = fixedFrameBox.value;
 	update();
 });
@@ -1179,7 +1181,6 @@ navigationCheckbox.addEventListener("change", () => {
 	updateOutputConfiguration();
 	saveSettings();
 });
-outputCoordinatesBox.addEventListener("change", saveSettings);
 endpointConfigurationEditor.refresh();
 navigationEditor.refresh();
 updateOutputConfiguration();
@@ -1188,14 +1189,25 @@ refreshFrames();
 //dropdown stuff
 
 function dropdown_visibility(open){
-	if(open)
+	if(open){
+		drop_visibility.querySelector("span").textContent = missionVisible ? "Hide on map" : "Show on map";
+		drop_visibility.querySelector("path[visibility]").setAttribute("visibility", missionVisible ? "hidden" : "visible");
 		dropdown.style.display = "block";
-	else
+	}else{
 		dropdown.style.display = "none";
+	}
+}
+
+function setMissionVisible(visible) {
+	missionVisible = visible;
+	icon.classList.toggle("mission-hidden", !missionVisible);
+	saveSettings();
+	drawSurvey();
 }
 
 icon.addEventListener("click", (event) => {
 	event.stopPropagation();
+	if (event.detail > 1) return;
 
 	if(mode != "IDLE"){
 		setMode("IDLE");
@@ -1220,17 +1232,38 @@ icon.addEventListener("click", (event) => {
 	}
 });
 
-document.addEventListener("click", (event) => {
+icon.addEventListener("dblclick", (event) => {
+	event.stopPropagation();
+	dropdown_visibility(false);
+	setMissionVisible(true);
+	const missionPoints = [...polygon, ...survey_points, start_marker, end_marker].filter(Boolean);
+	if (missionPoints.length === 0) return;
+	const projection = getMissionProjection();
+	if (!view.centerOnPoints(missionPoints.map(point => projection.toView(point)))) {
+		status.setWarn("The survey frame is unavailable in this view.");
+	}
+});
+
+function dismissDropdownOnOutsideClick(event) {
 	if (!dropdown.contains(event.target) && !icon.contains(event.target)) {
 		dropdown_visibility(false);
 	}
-});
+}
+
+// Capture the click before another widget icon can stop propagation.
+document.addEventListener("click", dismissDropdownOnOutsideClick, true);
 
 const drop_start = document.getElementById("{uniqueID}_sendAction");
 const drop_stop = document.getElementById("{uniqueID}_stopAction");
 const drop_xy = document.getElementById("{uniqueID}_editXY");
 const drop_z = document.getElementById("{uniqueID}_editZ");
+const drop_visibility = document.getElementById("{uniqueID}_toggle_visibility");
 const drop_config = document.getElementById("{uniqueID}_config");
+
+drop_visibility.addEventListener("click", () => {
+	setMissionVisible(!missionVisible);
+	dropdown_visibility(false);
+});
 
 drop_start.addEventListener("click", (event) => {
 	if(survey_busy || survey_pending){
@@ -1264,6 +1297,7 @@ drop_config.addEventListener("click", (event) => {
 	dropdown_visibility(false);
 });
 
+icon.classList.toggle("mission-hidden", !missionVisible);
 requestSurvey();
 resizeScreen();
 

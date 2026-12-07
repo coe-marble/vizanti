@@ -1136,8 +1136,12 @@ export function createRos2Adapter({ ROSLIB: roslib, getClient, createTf }) {
 			topic.unadvertise();
 		},
 
-		call(instance, configuration, endpoint, request) {
-			const service = new roslib.Service(createServiceOptions(getClient(instance), endpoint));
+		call(instance, configuration, endpoint, request, options = {}) {
+			const client = getClient(instance);
+			if (options.requireConnected && (!client.connected || !client.ros.isConnected)) {
+				return Promise.reject(new Error("The ROS connection is unavailable."));
+			}
+			const service = new roslib.Service(createServiceOptions(client, endpoint));
 			return new Promise((resolve, reject) => {
 				service.callService(new roslib.ServiceRequest(nativeServiceRequest(request)), resolve, reject);
 			});

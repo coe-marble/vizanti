@@ -771,6 +771,26 @@ button:hover{
 	background: #706300;
 }
 
+button.dropdown-item {
+	width: 100%;
+	border: 0;
+	background-color: transparent;
+	font-family: inherit;
+	text-align: left;
+}
+
+button.dropdown-item > .dropdown-icon {
+	flex-shrink: 0;
+}
+
+.mission-visibility-toggle > .dropdown-icon {
+	color: #ffe05c;
+}
+
+.icon.mission-hidden > img {
+	opacity: 0.42;
+}
+
 .dropdown-icon {
 	width: 16px;
 	height: 16px;

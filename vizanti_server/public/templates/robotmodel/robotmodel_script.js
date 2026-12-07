@@ -186,11 +186,15 @@ function find_base_frame(){
 	return "base_link";
 }
 
+function renderedLengthInPixels(pixelsPerMetre) {
+	const minimumVisiblePixels = sprite === "Black Arrow Jetski" ? 75 : 50;
+	return Math.max(length * pixelsPerMetre, minimumVisiblePixels);
+}
+
 async function drawRobot() {
 
 	const unit = view.getMapUnitsInPixels(1.0);
-	const minimumVisiblePixels = 50;
-	const renderedLength = Math.max(length, minimumVisiblePixels / unit) * unit;
+	const renderedLength = renderedLengthInPixels(unit);
 
     const wid = canvas.width;
     const hei = canvas.height;
@@ -386,10 +390,15 @@ icon.addEventListener("click", (event) => {
 	event.stopPropagation();
 	if (!isLongPress) {
 		selectCurrentVehicle();
-		setActive(!isRobotFocused);
 	} else {
 		isLongPress = false;
 	}
+});
+
+icon.addEventListener("dblclick", (event) => {
+	event.stopPropagation();
+	if (vehicleSelectionModule.getSelectedVehicle()?.id !== "{uniqueID}") selectCurrentVehicle();
+	if (!isRobotFocused) setActive(true);
 });
 
 function selectCurrentVehicle() {
@@ -451,13 +460,14 @@ icon.addEventListener("contextmenu", (event) => {
 
 function updateVehicleSelection(event) {
 	const isSelected = event.detail?.id === "{uniqueID}";
+	if (!isSelected && isRobotFocused) setActive(false);
 	icon.classList.toggle("vehicle-selected", isSelected);
 	icon.style.backgroundColor = isSelected
 		? "rgba(255, 255, 255, 1.0)"
 		: "rgba(124, 124, 124, 0.3)";
 	icon.title = isSelected
-		? `Selected vehicle: ${event.detail.name}`
-		: "Select vehicle";
+		? `Selected vehicle: ${event.detail.name}. Double-click to focus.`
+		: "Click to select. Double-click to focus.";
 	drawRobot();
 }
 
@@ -478,12 +488,17 @@ function selectRobotOnMap(event) {
 	}
 
 	const unit = view.getMapUnitsInPixels(1.0);
-	const renderedLength = Math.max(length, 50 / unit) * unit;
+	const renderedLength = renderedLengthInPixels(unit);
 	const imageRatio = modelImage.naturalHeight / modelImage.naturalWidth;
 	const robotPosition = view.fixedToScreen({
 		x: robotFrame.translation.x,
 		y: robotFrame.translation.y,
 	});
+	const matrix = view.quaterionToProjectionMatrix(robotFrame.rotation);
+	const offsetX = (parseFloat(offsetXSelector.value) || 0) * unit;
+	const offsetY = (parseFloat(offsetYSelector.value) || 0) * unit;
+	robotPosition.x += matrix[0] * offsetX + matrix[2] * offsetY;
+	robotPosition.y += matrix[1] * offsetX + matrix[3] * offsetY;
 	const hitRadius = Math.max(renderedLength, renderedLength * imageRatio) / 2 + 8;
 	const distance = Math.hypot(
 		pointer.clientX - robotPosition.x,

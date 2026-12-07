@@ -48,6 +48,7 @@ function unproject(plane, point) {
 }
 
 function framesConnected(tf, from, to) {
+	if (!from || !to) return false;
 	return from === to || (tf.frame_list.has(from) && tf.frame_list.has(to)
 		&& !tf.findPath(from, to).includes(null));
 }
@@ -64,28 +65,32 @@ export function frameOriginLla(tf, frameId) {
 	return Navsat.ecefToLla(origin.x, origin.y, origin.z);
 }
 
-export function captureMissionReference(tf, frameId) {
+export function captureMissionReference(tf, frameId, reference) {
+	if (reference?.datum) return reference;
+	const storageFrame = reference?.frameId ?? frameId;
+	if (!storageFrame) return null;
+	const frameReference = reference ?? { frameId: storageFrame };
 	const map = currentMap();
-	const frame = tf.getAbsoluteTransform({ frameId });
-	if (!map || !frame || !framesConnected(tf, frameId, tf.fixed_frame)) return null;
+	const frame = tf.getAbsoluteTransform({ frameId: storageFrame });
+	if (!map || !frame || !framesConnected(tf, storageFrame, tf.fixed_frame)) return frameReference;
 
 	const framePlane = horizontalPlane(frame);
-	if (!invertible(framePlane)) return null;
+	if (!invertible(framePlane)) return frameReference;
 	const { latitude, longitude, altitude } = map.origin;
-	// Preserve the mission's meter grid and the WGS84 reference it was drawn against.
-	return { frameId, datum: { latitude, longitude, altitude }, mapPlane: map.plane, framePlane };
+	// Anchor the overlay to the first usable map origin, even if tiles load after the mission.
+	return { frameId: storageFrame, datum: { latitude, longitude, altitude }, mapPlane: map.plane, framePlane };
 }
 
 export function missionProjection(reference, tf, frameId) {
 	const storageFrame = reference?.frameId ?? frameId;
-	const map = reference && currentMap();
-	const origin = reference && Navsat.buildEnuOrigin(
+	const map = reference?.datum && currentMap();
+	const origin = map && Navsat.buildEnuOrigin(
 		reference.datum.latitude, reference.datum.longitude, reference.datum.altitude,
 	);
 	const sameDatum = map && map.origin.latitude === origin.latitude
 		&& map.origin.longitude === origin.longitude && map.origin.altitude === origin.altitude;
 	let savedCoordinates;
-	if (reference) {
+	if (map) {
 		savedCoordinates = coordinatesByReference.get(reference);
 		if (!savedCoordinates) {
 			savedCoordinates = new WeakMap();
@@ -115,39 +120,36 @@ export function missionProjection(reference, tf, frameId) {
 		return unproject(reference.framePlane, project(reference.mapPlane, enu));
 	}
 
-	function fromFrame(point, fromFrame, { useEarth = true } = {}) {
-		if (useEarth && reference && framesConnected(tf, fromFrame, "earth")) {
-			const { x, y, z } = transformPoint(tf, fromFrame, "earth", point);
-			return fromLla(Navsat.ecefToLla(x, y, z));
-		}
-		return transformPoint(tf, fromFrame, storageFrame, point);
+	function toView(point) {
+		if (!map) return transformPoint(tf, storageFrame, tf.fixed_frame, point);
+		if (sameDatum) return project(map.plane, toLocalEnu(point));
+		const { latitude, longitude, altitude } = toLla(point);
+		const local = Navsat.llaToEnu(latitude, longitude, undefined, map.origin);
+		// Match the tile projection in XY and express the point's altitude relative to the current datum.
+		local.z = altitude - map.origin.altitude;
+		return project(map.plane, local);
 	}
 
-	function toFrame(point, targetFrame = frameId, { useEarth = true } = {}) {
-		if (useEarth && reference && framesConnected(tf, "earth", targetFrame)) {
-			const { latitude, longitude, altitude } = toLla(point);
-			return transformPoint(tf, "earth", targetFrame, Navsat.llaToEcef(latitude, longitude, altitude));
-		}
-		return transformPoint(tf, storageFrame, targetFrame, point);
+	function fromView(point) {
+		if (!map) return transformPoint(tf, tf.fixed_frame, storageFrame, point);
+		const local = unproject(map.plane, point);
+		if (sameDatum) return unproject(reference.framePlane, project(reference.mapPlane, local));
+		const { latitude, longitude } = Navsat.enuGroundToLla(local.x, local.y, map.origin);
+		return fromLla({ latitude, longitude, altitude: map.origin.altitude + local.z });
 	}
 
 	return {
-		toView(point) {
-			if (!map) return toFrame(point, tf.fixed_frame);
-			if (sameDatum) return project(map.plane, toLocalEnu(point));
-			const { latitude, longitude } = toLla(point);
-			return project(map.plane, Navsat.llaToEnu(latitude, longitude, undefined, map.origin));
+		toView,
+		fromView,
+		fromFrame(point, sourceFrame) {
+			if (!map) return transformPoint(tf, sourceFrame, storageFrame, point);
+			const viewPoint = transformPoint(tf, sourceFrame, tf.fixed_frame, point);
+			return viewPoint && fromView(viewPoint);
 		},
-		fromView(point) {
-			if (!map) return fromFrame(point, tf.fixed_frame);
-			const local = unproject(map.plane, point);
-			if (sameDatum) return unproject(reference.framePlane, project(reference.mapPlane, local));
-			const { latitude, longitude } = Navsat.enuGroundToLla(local.x, local.y, map.origin);
-			return fromLla({ latitude, longitude, altitude: map.origin.altitude + local.z });
+		toFrame(point) {
+			if (!map) return transformPoint(tf, storageFrame, frameId, point);
+			return transformPoint(tf, tf.fixed_frame, frameId, toView(point));
 		},
-		fromFrame,
-		toFrame,
-		canDisplay: Boolean(map) || framesConnected(tf, storageFrame, tf.fixed_frame)
-			|| Boolean(reference && framesConnected(tf, "earth", tf.fixed_frame)),
+		canDisplay: Boolean(map) || framesConnected(tf, storageFrame, tf.fixed_frame),
 	};
 }
