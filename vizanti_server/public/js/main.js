@@ -1,5 +1,6 @@
 import { settings } from './modules/persistent.js';
 import { elementTemplatesPromise } from './modules/elements.js';
+import { trackToolbarHeight } from './modules/widget_panels.js';
 
 var uid = NaN;
 var element_templates = {};
@@ -107,6 +108,7 @@ function initializeNav() {
 }
 
 function loadAll(){
+	trackToolbarHeight();
 	Promise.all([elementTemplatesPromise]).then((values) => {
 		element_templates = values[0];
 

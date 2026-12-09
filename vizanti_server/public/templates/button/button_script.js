@@ -1,3 +1,4 @@
+const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let utilModule = await import(`${base_url}/js/modules/util.js`);
@@ -210,41 +211,12 @@ function renderEndpointConfiguration() {
 renderEndpointConfiguration();
 updateIcon();
 
-// Long press modal open handling.
-let longPressTimer;
-let isLongPress = false;
-
-icondiv.addEventListener("click", (event) =>{
-	if(!isLongPress){
-		sendMessage();
-	}else{
-		isLongPress = false;
-	}
+icondiv.addEventListener("click", () => {
+	sendMessage();
 });
-
-icondiv.addEventListener("mousedown", startLongPress);
-icondiv.addEventListener("touchstart", startLongPress);
-
-icondiv.addEventListener("mouseup", cancelLongPress);
-icondiv.addEventListener("mouseleave", cancelLongPress);
-icondiv.addEventListener("touchend", cancelLongPress);
-icondiv.addEventListener("touchcancel", cancelLongPress);
-
-icondiv.addEventListener("contextmenu", (event) => {
-	event.preventDefault();
+bindContextAction(icondiv, () => {
+	endpointConfigurationEditor.refresh();
+	openModal("{uniqueID}_modal");
 });
-
-function startLongPress(event) {
-	isLongPress = false;
-	longPressTimer = setTimeout(() => {
-		isLongPress = true;
-		endpointConfigurationEditor.refresh();
-		openModal("{uniqueID}_modal");
-	}, 500);
-}
-
-function cancelLongPress(event) {
-	clearTimeout(longPressTimer);
-}
 
 console.log("Button Widget Loaded {uniqueID}")

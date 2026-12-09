@@ -1,3 +1,4 @@
+const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let joystickModule = await import(`${base_url}/js/modules/joystick.js`);
 let StatusModule = await import(`${base_url}/js/modules/status.js`);
@@ -417,7 +418,6 @@ function publishTwist(x, y, z, wx, wy, wz) {
 	}));
 }
 
-// Long press modal open stuff
 function setLock(lock){
 	joy_locked = lock;
 
@@ -435,41 +435,11 @@ function setLock(lock){
 	updateColor(colourpickerBox.value, opacityBox.value);
 }
 
-let longPressTimer;
-let isLongPress = false;
-
-click_icon.addEventListener("click", (event) =>{
-	if(!isLongPress){
-		openModal("{uniqueID}_modal");
-	}else{
-		isLongPress = false;
-	}
+click_icon.addEventListener("click", () => openModal("{uniqueID}_modal"));
+bindContextAction(click_icon, () => {
+	setLock(!joy_locked);
+	saveSettings();
 });
-
-click_icon.addEventListener("mousedown", startLongPress);
-click_icon.addEventListener("touchstart", startLongPress);
-
-click_icon.addEventListener("mouseup", cancelLongPress);
-click_icon.addEventListener("mouseleave", cancelLongPress);
-click_icon.addEventListener("touchend", cancelLongPress);
-click_icon.addEventListener("touchcancel", cancelLongPress);
-
-click_icon.addEventListener("contextmenu", (event) => {
-	event.preventDefault();
-});
-
-function startLongPress(event) {
-	isLongPress = false;
-	longPressTimer = setTimeout(() => {
-		isLongPress = true;
-		setLock(!joy_locked);
-		saveSettings();
-	}, 500);
-}
-
-function cancelLongPress(event) {
-	clearTimeout(longPressTimer);
-}
 
 function set_text_pos_val(element, x, y){
 	element.style.left = `calc(${joy_offset_x} + ${x}px)`;

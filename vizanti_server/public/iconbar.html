@@ -12,6 +12,7 @@
 
 	//drag scrolling with a mouse
 	function iconContainerScrollHandler(event) {
+		if (event.button !== 0) return;
 		event.preventDefault();
 
 		const container = document.getElementById('icon_container');

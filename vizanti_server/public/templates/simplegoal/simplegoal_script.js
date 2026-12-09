@@ -1,3 +1,4 @@
+const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let StatusModule = await import(`${base_url}/js/modules/status.js`);
@@ -210,44 +211,14 @@ async function discoverTopics() {
 	}
 }
 
-// Long press modal open stuff
-
-let longPressTimer;
-let isLongPress = false;
-
-icon.addEventListener("click", (event) =>{
-	if(!isLongPress) {
-		discoverTopics();
-		setActive(!goalActive);
-	} else {
-		isLongPress = false;
-	}
+icon.addEventListener("click", () => {
+	discoverTopics();
+	setActive(!goalActive);
 });
-
-icon.addEventListener("mousedown", startLongPress);
-icon.addEventListener("touchstart", startLongPress);
-
-icon.addEventListener("mouseup", cancelLongPress);
-icon.addEventListener("mouseleave", cancelLongPress);
-icon.addEventListener("touchend", cancelLongPress);
-icon.addEventListener("touchcancel", cancelLongPress);
-
-icon.addEventListener("contextmenu", (event) => {
-	event.preventDefault();
+bindContextAction(icon, () => {
+	openModal("{uniqueID}_modal");
+	discoverTopics();
 });
-
-function startLongPress(event) {
-	isLongPress = false;
-	longPressTimer = setTimeout(() => {
-		isLongPress = true;
-		openModal("{uniqueID}_modal");
-		discoverTopics();
-	}, 500);
-}
-
-function cancelLongPress(event) {
-	clearTimeout(longPressTimer);
-}
 
 resizeScreen();
 

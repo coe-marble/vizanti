@@ -1,3 +1,4 @@
+const { registerWidgetPanel } = await import(`${base_url}/js/modules/widget_panels.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let serverApiModule = await import(`${base_url}/js/modules/server_api.js`);
 
@@ -31,6 +32,7 @@ let queuedCompletion = false;
 let controlArmed = false;
 let outputCursor = 0;
 let outputPollTimer = null;
+let panelPinned = settings[sessionId]?.panel_pinned === true;
 
 if (settings.hasOwnProperty("{uniqueID}")) {
 	const loadedData = settings["{uniqueID}"];
@@ -42,9 +44,6 @@ if (settings.hasOwnProperty("{uniqueID}")) {
 	panel.hidden = loadedData.panel_open !== true;
 }
 historyIndex = history.length;
-if (!panel.hidden) {
-	closeOtherShellPanels();
-}
 
 function saveSettings() {
 	settings["{uniqueID}"] = {
@@ -52,6 +51,7 @@ function saveSettings() {
 		command: commandInput.value,
 		history: history,
 		panel_open: !panel.hidden,
+		panel_pinned: panelPinned,
 	};
 	settings.save();
 }
@@ -79,46 +79,6 @@ function showCompletions(text) {
 	const cleanedText = text.replace(/\r/g, "").trim();
 	completions.textContent = cleanedText;
 	completions.hidden = cleanedText === "";
-}
-
-function closeOtherShellPanels() {
-	let settingsChanged = false;
-	for (const otherPanel of document.querySelectorAll(".shell-panel")) {
-		if (otherPanel === panel || otherPanel.hidden) {
-			continue;
-		}
-
-		otherPanel.hidden = true;
-		const otherUniqueID = otherPanel.parentElement?.dataset.uniqueid;
-		if (typeof otherUniqueID === "string" && settings[otherUniqueID]) {
-			settings[otherUniqueID].panel_open = false;
-			settingsChanged = true;
-		}
-	}
-	if (settingsChanged) {
-		settings.save();
-	}
-}
-
-function openPanel() {
-	closeOtherShellPanels();
-	panel.hidden = false;
-	saveSettings();
-	requestAnimationFrame(() => commandInput.focus());
-}
-
-function closePanel() {
-	panel.hidden = true;
-	saveSettings();
-}
-
-function togglePanel() {
-	if (panel.hidden) {
-		openPanel();
-	} else {
-		closeOtherShellPanels();
-		requestAnimationFrame(() => commandInput.focus());
-	}
 }
 
 function addHistory(command) {
@@ -361,7 +321,7 @@ async function completeCommand() {
 }
 
 shellName.addEventListener("input", saveSettings);
-closeButton.addEventListener("click", closePanel);
+closeButton.addEventListener("click", () => widgetPanel.setOpen(false));
 runButton.addEventListener("click", runCommand);
 tabButton.addEventListener("click", completeCommand);
 controlButton.addEventListener("click", () => {
@@ -440,41 +400,27 @@ commandInput.addEventListener("beforeinput", (event) => {
 
 console.log("Shell Widget Loaded {uniqueID}");
 
-let longPressTimer;
-let isLongPress = false;
-
-icon.addEventListener("mousedown", startLongPress);
-icon.addEventListener("touchstart", startLongPress);
-icon.addEventListener("mouseup", cancelLongPress);
-icon.addEventListener("mouseleave", cancelLongPress);
-icon.addEventListener("touchend", cancelLongPress);
-icon.addEventListener("touchcancel", cancelLongPress);
-icon.addEventListener("contextmenu", (event) => event.preventDefault());
-
-icon.addEventListener("click", (event) => {
-	event.stopPropagation();
-	if (isLongPress) {
-		isLongPress = false;
-		return;
-	}
-	togglePanel();
-});
-
-function startLongPress() {
-	isLongPress = false;
-	longPressTimer = window.setTimeout(() => {
-		isLongPress = true;
+const widgetPanel = registerWidgetPanel({
+	icon, panel, pinned: panelPinned,
+	configure() {
 		openModal("{uniqueID}_modal");
 		requestAnimationFrame(() => {
 			shellName.focus();
 			shellName.select();
 		});
-	}, 500);
-}
-
-function cancelLongPress() {
-	window.clearTimeout(longPressTimer);
-}
+	},
+	onVisibility: saveSettings,
+	onPin(pinned) {
+		panelPinned = pinned;
+		saveSettings();
+	},
+});
+if (!panel.hidden) widgetPanel.setOpen(true);
+icon.addEventListener("click", (event) => {
+	event.stopPropagation();
+	widgetPanel.setOpen(true);
+	requestAnimationFrame(() => commandInput.focus());
+});
 
 function refresh_icon_label() {
 	return shellName.value.trim() || "Shell";

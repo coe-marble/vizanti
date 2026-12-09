@@ -7,15 +7,41 @@
     font-style: normal;
 }
 
+/* Shared UI values can be overridden together by a future theme. */
+:root {
+	--vizanti-font: 'Ubuntu Mono', monospace;
+	--vizanti-text: #fff;
+	--vizanti-text-muted: #b4b4b4;
+	--vizanti-surface: #273444;
+	--vizanti-surface-raised: #303e4e;
+	--vizanti-surface-inset: #12181f;
+	--vizanti-border: #657587;
+	--vizanti-divider: #48586a;
+	--vizanti-control-background: #424242;
+	--vizanti-control-border: #757575;
+	--vizanti-accent: #52b7ff;
+	--vizanti-info: #9cc8ff;
+	--vizanti-success: #83df90;
+	--vizanti-warning: #ffcd2a;
+	--vizanti-error: #ff7474;
+	--vizanti-danger-background: #4d2626;
+	--vizanti-danger-border: #784b4b;
+	--vizanti-overlay: rgba(0, 0, 0, 0.4);
+	--vizanti-panel-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+	--vizanti-panel-radius: 10px;
+	--vizanti-section-radius: 6px;
+	--vizanti-control-radius: 4px;
+}
+
 html, body {
 	min-height: 100%;
 	margin: 0;
 	height: 100%;
 
-	color: white;
-	background-color: #273444;
+	color: var(--vizanti-text);
+	background-color: var(--vizanti-surface);
 
-	font-family: 'Ubuntu Mono', Monospace;
+	font-family: var(--vizanti-font);
 
 	font-size: 1.0rem;
 	text-rendering: optimizeLegibility;
@@ -39,11 +65,12 @@ h1, h2, h3, b, p {
 	font-size: 15px;
 	margin-top: 0.5em;
 	margin-bottom: 1.5em;
-	color:#b4b4b4;
+	color: var(--vizanti-text-muted);
 }
 
 .dark_hr{
-	border: 1px solid rgba(160, 160, 160, 0.6);
+	border: 0;
+	border-top: 1px solid var(--vizanti-border);
 }
 
 a {
@@ -159,6 +186,7 @@ object {
     -webkit-box-sizing: border-box;
 
 	transition: linear  0.2s;
+	-webkit-touch-callout: none;
 }
 
 .icon-warn {
@@ -183,17 +211,17 @@ object {
 .status {
 	padding: 0;
 	margin: 0;
-	color: lime; 
+	color: var(--vizanti-success);
 	font-size: 11px;
 }
 
 .status-warn {
-	color: rgb(255, 205, 42); 
+	color: var(--vizanti-warning);
 	font-weight: bold;
 }
 
 .status-error {
-	color: rgb(255, 60, 60);  
+	color: var(--vizanti-error);
 	font-weight: bold;
 }
 
@@ -291,7 +319,7 @@ object {
 	scrollbar-color: #424242 #999999;
 	scrollbar-width: thin;
 
-	background-color: rgba(0, 0, 0, 0.4);
+	background-color: var(--vizanti-overlay);
 	pointer-events: auto;
 }
 
@@ -308,14 +336,19 @@ object {
 	background-color: #424242;
 }
 
+.modal_inner,
+.widget-panel {
+	background-color: var(--vizanti-surface);
+	color: var(--vizanti-text);
+	border: 1px solid var(--vizanti-border);
+	border-radius: var(--vizanti-panel-radius);
+	box-shadow: var(--vizanti-panel-shadow);
+}
+
 .modal_inner {
 	position: relative;
-
-	background-color: #273444;
 	height: auto;
 
-	border-style: outset;
-	border-radius: 15px;
 	padding: 15px;
 
 	max-width: 95%;
@@ -437,15 +470,15 @@ object {
 }
 
 .live_data_display {
-    background: #12181f;
-    color: #ffffff; 
+    background: var(--vizanti-surface-inset);
+    color: var(--vizanti-text);
     padding: 15px;
     margin: 10px 0;
-    border-radius: 8px;
+    border-radius: var(--vizanti-section-radius);
     box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
     font-size: 15px;
     line-height: 1.6; 
-	border-left: 3px solid gray;
+	border-left: 3px solid var(--vizanti-border);
 	margin-bottom: 1rem;
 }
 
@@ -471,38 +504,37 @@ object {
 
 /* Input box */
 
+input:is([type=color], [type=number], [type=text], [type=url], [type=search]),
+select,
+textarea,
+.datalist_input {
+	color: var(--vizanti-text);
+	background-color: var(--vizanti-control-background);
+	border: 1px solid var(--vizanti-control-border);
+	border-radius: var(--vizanti-control-radius);
+	font: 1rem var(--vizanti-font);
+}
+
+:is(button, input, select, textarea):focus-visible {
+	outline: 2px solid var(--vizanti-accent);
+	outline-offset: 1px;
+}
+
 input[type=color] {
 	max-width: 100%;
 	min-width: 100px;
-	font-size: 1.0rem;
-	border-radius: 4px;
-	outline: 0;
 	height: 24px;
-	color: white;
-	background-color: #424242;
-	font-family: 'Ubuntu Mono', Monospace;
 }
 
 input[type=number] {
 	max-width: 100%;
 	min-width: 100px;
-	font-size: 1.0rem;
-	border-radius: 4px;
 	height: 22px;
-	outline: 0;
-	color: white;
-	background-color: #424242;
-	font-family: 'Ubuntu Mono', Monospace;
 }
 
-input[type=text] {
+input:is([type=text], [type=url], [type=search]) {
 	width: 80%;
-	font-size: 1.0rem;
 	height: 22px;
-	outline: 0;
-	color: white;
-	background-color: #424242;
-	font-family: 'Ubuntu Mono', Monospace;
 }
 
 .spacer {
@@ -517,23 +549,22 @@ input[type="checkbox"] {
 	appearance: none;
 	width: 50px;
 	height: 20px;
-	background-color: #3f3f3f;
+	background-color: var(--vizanti-control-background);
 	border-radius: 10px;
 	position: relative;
 	cursor: pointer;
-	outline: none;
 	vertical-align: middle;
 }
   
 input[type="checkbox"]:checked {
-	background-color: #52b7ff;
+	background-color: var(--vizanti-accent);
 }
   
 input[type="checkbox"]:before {
 	content: "";
 	width: 20px;
 	height: 20px;
-	background-color: rgb(255, 255, 255);
+	background-color: var(--vizanti-text);
 	border-radius: 50%;
 	position: absolute;
 	left: 0;
@@ -586,7 +617,6 @@ input[type="range"] {
 	height: 5px;
 	background-color: #bcbcbc;
 	border-radius: 5px;
-	outline: none;
 	cursor: pointer;
 	margin-bottom: 15px;
 	margin-top: 15px;
@@ -613,13 +643,7 @@ input[type="range"]::-moz-range-thumb {
 select, .datalist_input {
 	max-width: 100%;
 	min-width: 100px;
-	font-size: 1.0rem;
-	border-radius: 4px;
-	outline: 0;
 	height: 24px;
-	color: white;
-	background-color: #424242;
-	font-family: 'Ubuntu Mono', Monospace;
 	margin-top: 5px;
 	margin-bottom: 5px;
 }
@@ -688,14 +712,14 @@ details > *:not(summary) {
 
 button {
 	max-width: 100%;
-	font-size: 1.0rem;
 
-	border: 3px solid #757575; 
-	border-radius: 2px;
-	font-family: 'Ubuntu Mono', Monospace;
+	border: 1px solid var(--vizanti-control-border);
+	border-radius: var(--vizanti-control-radius);
+	font: 1rem var(--vizanti-font);
 
-	color: white;
-	background-color: #484848;
+	color: var(--vizanti-text);
+	background-color: var(--vizanti-control-background);
+	padding: 3px 8px;
 	margin-bottom: 5px;
 }
 
@@ -708,15 +732,20 @@ button {
 }
 
 .delete_button {
-	border: 3px solid #784b4b; 
-	background-color: #4d2626;
+	border-color: var(--vizanti-danger-border);
+	background-color: var(--vizanti-danger-background);
 	float: right;
 }
 
-button:hover{
+button:enabled:hover {
 	transform: scale(1.02);
 	text-decoration: none;
 	cursor: pointer;
+}
+
+button:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
 }
 
 @keyframes buttonPressFlash {

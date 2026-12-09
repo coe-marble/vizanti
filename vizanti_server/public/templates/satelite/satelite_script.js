@@ -1,3 +1,4 @@
+const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -1107,9 +1108,7 @@ function initialize(){
 }
 
 
-canvas.addEventListener("contextmenu", (event) => {
-	event.preventDefault();
-	event.stopPropagation();
+bindContextAction(canvas, (event) => {
 	gotoClickPosition = { x: event.clientX, y: event.clientY };
 	updateGotoPointAvailability();
 	updateStopGotoPointAvailability();

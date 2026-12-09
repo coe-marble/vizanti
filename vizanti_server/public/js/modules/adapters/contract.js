@@ -14,7 +14,8 @@
 //   outputMessageId, endpointValues) returns endpoint descriptors. Without a
 //   GUI-message filter, topic descriptors remain available for raw browsing.
 // - subscribeRaw(instance, configuration, endpoint, onMessage, deliveryOptions)
-//   returns { unsubscribe() } for a protocol-native topic payload.
+//   returns { unsubscribe() } for a protocol-native topic payload. Set
+//   deliveryOptions.replayRetained to request retained messages where supported.
 // - getTopicInfo(instance, configuration, endpoint) returns adapter-owned
 //   metadata about a topic, such as publishers and subscribers.
 // - listOutputMessages(guiMessageType) resolves native format choices

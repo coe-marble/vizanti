@@ -6,6 +6,9 @@ let endpointConfigurationEditorModule = await import(
 	`${base_url}/js/modules/endpoint_configuration_editor.js`
 );
 
+const { bindDockResize, registerWidgetPanel } = await import(`${base_url}/js/modules/widget_panels.js`);
+const { bindPointerDrag } = await import(`${base_url}/js/modules/input_gestures.js`);
+
 let settings = persistentModule.settings;
 let Status = StatusModule.Status;
 let endpointService = endpointServiceModule.endpointService;
@@ -15,7 +18,6 @@ let status = new Status(document.getElementById('{uniqueID}_icon'), document.get
 const icon = document.getElementById('{uniqueID}_icon');
 const panel = document.getElementById('{uniqueID}_panel');
 const resizeHandle = document.getElementById('{uniqueID}_resize');
-const iconBar = document.getElementById('icon_bar');
 const rootInput = document.getElementById('{uniqueID}_root');
 const configureButton = document.getElementById('{uniqueID}_configure');
 const navigatorEndpointConfigurationContainer = document.getElementById(
@@ -185,8 +187,7 @@ let runtimeDisplayFrame = null;
 let inspectedNode = null;
 let inspectedElement = null;
 let treeViewBox = '';
-let longPressTimer;
-let isLongPress = false;
+let panelPinned = settings['{uniqueID}']?.panel_pinned === true;
 const expandedSubtrees = new Set();
 let includedSubtrees = [];
 const includedTreeDefinitions = new Map();
@@ -276,6 +277,7 @@ function saveSettings() {
 		github_ref: githubRefInput.value,
 		github_subdirectory: githubSubdirectoryInput.value,
 		panel_width: panel.style.width,
+		panel_pinned: panelPinned,
 		maximized,
 		components_hidden: componentsHidden,
 		components_width: componentsWidth,
@@ -328,7 +330,7 @@ async function loadBundledNodeCatalog() {
 function setMaximized(value) {
 	maximized = value;
 	panel.classList.toggle('btmanager-maximized', maximized);
-	maximizeButton.textContent = maximized ? '⊡' : '⛶';
+	maximizeButton.setAttribute('aria-pressed', String(maximized));
 	maximizeButton.title = maximized ? 'Restore editor size' : 'Maximize editor';
 	maximizeButton.setAttribute('aria-label', maximizeButton.title);
 }
@@ -1247,10 +1249,6 @@ function initializeComponentsWidth() {
 	context.font = getComputedStyle(nodeList).font;
 	const widestEntry = Math.max(0, ...nodeCatalog.map(node => context.measureText(node.name).width + context.measureText(node.source || '').width + 54));
 	setComponentsWidth(Math.max(300, widestEntry));
-}
-
-function syncPanelTop() {
-	panel.style.top = `${iconBar.offsetHeight}px`;
 }
 
 function updateTitle() {
@@ -3227,21 +3225,10 @@ componentsToggle.addEventListener('click', () => {
 	setComponentsHidden(!componentsHidden);
 	saveSettings();
 });
-componentsResize.addEventListener('mousedown', event => {
-	if (componentsHidden) return;
-	event.preventDefault();
-	const workspaceBounds = workspace.getBoundingClientRect();
-	function resize(moveEvent) {
-		setComponentsWidth(moveEvent.clientX - workspaceBounds.left);
-	}
-	function stop() {
-		document.removeEventListener('mousemove', resize, true);
-		document.removeEventListener('mouseup', stop, true);
-		saveSettings();
-	}
-	document.addEventListener('mousemove', resize, true);
-	document.addEventListener('mouseup', stop, true);
-});
+bindPointerDrag(componentsResize, () => {
+	if (componentsHidden) return null;
+	return workspace.getBoundingClientRect();
+}, (event, bounds) => setComponentsWidth(event.clientX - bounds.left), saveSettings);
 
 ['mousedown', 'mousemove', 'touchstart', 'touchmove', 'dragstart'].forEach(eventName => {
 	panel.addEventListener(eventName, event => event.stopPropagation());
@@ -3251,53 +3238,20 @@ panel.addEventListener('wheel', event => {
 	if (!nodeList.contains(event.target)) event.preventDefault();
 }, { passive: false });
 
-function togglePanel() {
-	panel.hidden = !panel.hidden;
-	if (!panel.hidden) void probeForAttachableRuntime();
-}
-
-window.addEventListener('iconbar_height_change', syncPanelTop);
-window.addEventListener('resize', syncPanelTop);
-function startLongPress() {
-	isLongPress = false;
-	longPressTimer = setTimeout(() => {
-		isLongPress = true;
-		openModal('{uniqueID}_modal');
-	}, 500);
-}
-function cancelLongPress() { clearTimeout(longPressTimer); }
-
-icon.addEventListener('click', () => {
-	if (isLongPress) { isLongPress = false; return; }
-	togglePanel();
-});
-icon.addEventListener('mousedown', startLongPress);
-icon.addEventListener('touchstart', startLongPress, { passive: true });
-icon.addEventListener('mouseup', cancelLongPress);
-icon.addEventListener('mouseleave', cancelLongPress);
-icon.addEventListener('touchend', cancelLongPress);
-icon.addEventListener('touchcancel', cancelLongPress);
-icon.addEventListener('contextmenu', event => event.preventDefault());
-
-resizeHandle.addEventListener('mousedown', event => {
-	if (maximized) return;
-	event.preventDefault();
-	const startX = event.clientX;
-	const startWidth = panel.getBoundingClientRect().width;
-	function resize(moveEvent) {
-		const width = Math.max(window.innerWidth / 3, Math.min(window.innerWidth * 0.85, startWidth + startX - moveEvent.clientX));
-		panel.style.width = `${width}px`;
-	}
-	function stop() {
-		document.removeEventListener('mousemove', resize, true);
-		document.removeEventListener('mouseup', stop, true);
+const dock = registerWidgetPanel({
+	icon, panel, pinned: panelPinned,
+	configure: () => openModal('{uniqueID}_modal'),
+	onVisibility(open) {
+		if (open) void probeForAttachableRuntime();
+	},
+	onPin(pinned) {
+		panelPinned = pinned;
 		saveSettings();
-	}
-	document.addEventListener('mousemove', resize, true);
-	document.addEventListener('mouseup', stop, true);
+	},
 });
+icon.addEventListener('click', dock.toggle);
+bindDockResize(panel, resizeHandle, saveSettings, () => maximized);
 
-syncPanelTop();
 setMaximized(maximized);
 setComponentsHidden(componentsHidden);
 selectTab('tree');

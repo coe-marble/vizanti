@@ -1,3 +1,4 @@
+const { bindContextAction, isTouchInput, isTouchTap } = await import(`${base_url}/js/modules/input_gestures.js`);
 
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
@@ -375,24 +376,11 @@ window.addEventListener("view_changed", drawRobot);
 window.addEventListener('resize', resizeScreen);
 window.addEventListener('orientationchange', resizeScreen);
 
-let longPressTimer;
-let isLongPress = false;
 let isRobotFocused = false;
-icon.addEventListener("mousedown", startLongPress);
-icon.addEventListener("touchstart", startLongPress);
-
-icon.addEventListener("mouseup", cancelLongPress);
-icon.addEventListener("mouseleave", cancelLongPress);
-icon.addEventListener("touchend", cancelLongPress);
-icon.addEventListener("touchcancel", cancelLongPress);
-
+bindContextAction(icon, () => openModal("{uniqueID}_modal"));
 icon.addEventListener("click", (event) => {
 	event.stopPropagation();
-	if (!isLongPress) {
-		selectCurrentVehicle();
-	} else {
-		isLongPress = false;
-	}
+	selectCurrentVehicle();
 });
 
 icon.addEventListener("dblclick", (event) => {
@@ -453,11 +441,6 @@ function setActive(value) {
 	}
 }
 
-icon.addEventListener("contextmenu", (event) => {
-	event.preventDefault();
-});
-
-
 function updateVehicleSelection(event) {
 	const isSelected = event.detail?.id === "{uniqueID}";
 	if (!isSelected && isRobotFocused) setActive(false);
@@ -476,14 +459,13 @@ updateVehicleSelection({ detail: vehicleSelectionModule.getSelectedVehicle() });
 registerCurrentVehicle();
 
 function selectRobotOnMap(event) {
-	if (event.type === "mousedown" && event.button !== 0) {
+	if (event.button !== 0) {
 		return;
 	}
 
-	const pointer = event.touches ? event.touches[0] : event;
 	const robotFrame = tf.absoluteTransforms[frame];
 	const modelImage = models[sprite];
-	if (!pointer || !robotFrame || !modelImage) {
+	if (!robotFrame || !modelImage) {
 		return;
 	}
 
@@ -501,8 +483,8 @@ function selectRobotOnMap(event) {
 	robotPosition.y += matrix[1] * offsetX + matrix[3] * offsetY;
 	const hitRadius = Math.max(renderedLength, renderedLength * imageRatio) / 2 + 8;
 	const distance = Math.hypot(
-		pointer.clientX - robotPosition.x,
-		pointer.clientY - robotPosition.y,
+		event.clientX - robotPosition.x,
+		event.clientY - robotPosition.y,
 	);
 
 	if (distance <= hitRadius) {
@@ -510,21 +492,12 @@ function selectRobotOnMap(event) {
 	}
 }
 
-view_container.addEventListener("mousedown", selectRobotOnMap);
-view_container.addEventListener("touchstart", selectRobotOnMap, { passive: true });
-
-
-function startLongPress(event) {
-	isLongPress = false;
-	longPressTimer = setTimeout(() => {
-		isLongPress = true;
-		openModal("{uniqueID}_modal");
-	}, 500);
-}
-
-function cancelLongPress(event) {
-	clearTimeout(longPressTimer);
-}
+view_container.addEventListener("mousedown", event => {
+	if (!isTouchInput(event)) selectRobotOnMap(event);
+});
+view_container.addEventListener("pointerup", event => {
+	if (isTouchTap(event)) selectRobotOnMap(event);
+});
 
 
 function refresh_icon_label(uniqueID, icon) {

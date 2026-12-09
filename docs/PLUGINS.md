@@ -57,31 +57,58 @@ discovery and conversion rules live in
 | Add Widgets | ROS topic discovery | Lists plugin types and creates widgets; its topic view groups available widgets by discovered ROS topic type. | No |
 | Folder | None | Groups taskbar widgets into a folder. | No |
 | Global Settings | Browser persistence and TF/view settings | Selects global settings and imports, exports, or resets dashboard state. | No |
-| Layout Inspector | `rpp_ros_interfaces/msg/ControlLayout` and sibling `NumericSample` topics | Graphs multiple layouts with live state/command values, field details, and stale-data indicators. | No; it has its own adapter configuration |
+| Layout Inspector | `rpp_ros_interfaces/msg/ScriptGraph` and advertised `NumericSample` topics | Graphs RPP components, port bindings, ROS topics, and live numeric values. | No; it has its own adapter configuration |
 | Speedometer | TF transforms | Calculates speed from frame motion and displays current, minimum, and maximum values in selected units. | No |
 | Topic Inspector | Any discovered ROS topic | Displays publisher/subscriber metadata and raw message contents for debugging. | No; it has its own endpoint configuration |
 
 ## Layout Inspector
 
 Choose **Add Widgets → Layout Inspector**, then **Configure** in the graph panel.
-Select an adapter connection and add discovered layout topics, or enter fully
-qualified topic names, one per line. Press **Apply**. Each widget retains its own
-configuration in the dashboard and can inspect several layout publishers.
+Leave the topic blank to use `/<namespace>/rpp_layout` in the adapter namespace.
+Without a namespace, the inspector prefers a publishing `/rpp_layout` and
+automatically selects a sole namespaced publisher. If several namespaced topics
+are publishing, choose one in **Configure**. You can also enter a fully qualified
+ROS topic name. Older private layout topic settings are migrated to the
+shared topic in the corresponding namespace.
 
-For `/control_script/layout`, live values come from `/control_script/state` and
-`/control_script/command`. Layout messages redraw the graph only when descriptions
-change; live values refresh every 0.5 seconds. Invalid values are marked invalid;
-old samples are marked stale using the configurable receipt-age threshold.
-The graph retains the last layout when its publisher disconnects. Search fields,
-resources, or component names; scroll to zoom, drag the background to pan, and click
-fields for frames, shapes, offsets, timestamps, and controller horizon details.
+The inspector keeps the latest complete layout for each publishing script.
+Open a subsystem to see its children and their internal connections in a
+separate canvas. The breadcrumb shows the subsystem and its registered plugin.
+Use **Overview** to return to the script’s top-level components. The graph arranges
+connected cards together in two dimensions. The overview keeps each script in a
+colored group. Components are stacked by slot in labeled columns, with script
+inputs on the left and outputs on the right. ROS-backed script ports appear on
+their topic cards, with connections drawn directly to their producers and
+consumers. Select a numeric stream on a topic card to inspect its fields and
+live values. Shared ROS topics sit between their scripts. The overview can also
+show topics whose other end is outside the loaded layouts.
 
-Solid edges show compatible field descriptions within a layout. They do not claim
-runtime routing. Dashed edges identify unreported actuation mapping; allocator
-identities, cascade internals, and live controller/reference values are absent
-from the current `ControlLayout` message. Retained-layout delivery uses rosbridge's
-QoS selection: start publishers before subscribing, or press Apply after they start.
-No separate Python process or HTTP server is needed.
+Blue arrows show ROS publications and subscriptions grouped by topic name and
+message type. Green arrows show the bindings published by each script. Bindings
+belong to the script overview or to the component whose boundary and child
+ports they connect. A binding can connect two ports even when it supplies no
+field mappings. Older layout message types retain their inferred connections
+and compatibility hints.
+
+Select a port on a card to see its incoming and outgoing connections. Choose a
+field in **Details** to highlight its mapped fields, or select a peer port to
+jump to it. Search covers collapsed components and their fields. Press Enter to
+jump to the first match, or choose one from the results. Every top-level
+component appears in its script group, including components with no ports.
+
+Topic cards preview the first three live values. Select the stream to inspect
+all its fields. A localization `estimate` topic carries the full estimated
+state and its covariance in one `EstimatorEstimate` message. The inspector
+uses the matching layout revision to label the state values and displays the
+covariance diagonal in state tangent order. The localization `state` topic
+republishes subsets of that same state as named `NumericSample` streams such
+as `base`, for consumers such as the control script. The inspector matches
+those samples by topic and interface name. Other ROS topics show their message
+type.
+Values refresh every 0.5 seconds and are marked stale using
+the configured receipt-age threshold. Scroll to zoom, drag the background to pan,
+or select **Fit graph** to see the full graph. The ROS2 adapter requests
+transient-local delivery so the inspector can receive layouts already published.
 
 ## Robot Model endpoint workflow
 

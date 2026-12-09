@@ -1,3 +1,4 @@
+const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -1205,6 +1206,7 @@ function setMissionVisible(visible) {
 	drawSurvey();
 }
 
+bindContextAction(icon, () => icon.click());
 icon.addEventListener("click", (event) => {
 	event.stopPropagation();
 	if (event.detail > 1) return;

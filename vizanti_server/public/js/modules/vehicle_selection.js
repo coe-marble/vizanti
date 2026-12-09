@@ -1,3 +1,5 @@
+import { isTouchInput, isTouchTap } from "./input_gestures.js";
+
 // The currently targeted vehicle for vehicle-scoped ROS interactions.
 // This is intentionally session-only: it represents the operator's current
 // selection, rather than a dashboard setting.
@@ -78,6 +80,11 @@ function clearOnAppInteraction(event) {
 }
 
 if (typeof document !== "undefined") {
-	document.addEventListener("mousedown", clearOnAppInteraction, true);
-	document.addEventListener("touchstart", clearOnAppInteraction, true);
+	document.addEventListener("mousedown", event => {
+		if (!isTouchInput(event)) clearOnAppInteraction(event);
+	}, true);
+	// A touch hold opens the map menu with the current vehicle still selected.
+	document.addEventListener("pointerup", event => {
+		if (isTouchTap(event)) clearOnAppInteraction(event);
+	}, true);
 }

@@ -1063,6 +1063,15 @@ export function createRos2Adapter({ ROSLIB: roslib, getClient, createTf }) {
 				topic: endpoint.topic,
 				messageType: endpoint.nativeMessageType,
 			}), deliveryOptions));
+			if (deliveryOptions.replayRetained === true) {
+				// The bundled ROSLIB Topic does not forward QoS. Keep its reconnect
+				// and unsubscribe behavior, and add QoS to its subscribe operation.
+				const send = topic.callForSubscribeAndAdvertise.bind(topic);
+				topic.callForSubscribeAndAdvertise = operation => send({
+					...operation,
+					qos: { durability: "transient_local", reliability: "reliable", history: "keep_all" },
+				});
+			}
 			topic.subscribe(onMessage);
 			return Object.freeze({
 				unsubscribe() {
