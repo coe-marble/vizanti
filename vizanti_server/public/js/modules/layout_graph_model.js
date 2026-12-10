@@ -124,8 +124,18 @@ function parseScriptGraph(layout) {
                 Boolean(port.topic) !== Boolean(port.topic_type) || (owner && port.topic)) {
                 throw new TypeError("Only script boundary ports can advertise a ROS topic and type.");
             }
-            const item = { ...port, role: port.role ?? "", component: owner };
+            const item = {
+                ...port, role: port.role ?? "", component: owner,
+                interface_type: port.interface_type ?? "",
+                interface_variant: port.interface_variant ?? "",
+            };
             validateInterface(item);
+            if (typeof item.interface_type !== "string" || typeof item.interface_variant !== "string" ||
+                (item.interface_variant && !item.interface_type) ||
+                (item.interface_type && (item.topic || item.horizon_length ||
+                    item.layout.value_count || item.layout.fields.length))) {
+                throw new TypeError("Invalid ScriptGraph capability port.");
+            }
             if (ports.has(item.id)) throw new TypeError(`Duplicate RPP port ID: ${item.id}`);
             ports.set(item.id, item);
         }
@@ -147,6 +157,10 @@ function parseScriptGraph(layout) {
             components.get(port.component)?.parent_id === scope;
         if (!from || !to || !inScope(from) || !inScope(to)) {
             throw new TypeError("ScriptGraph binding references a port outside its scope.");
+        }
+        if ((from.interface_type || to.interface_type) &&
+            (from.interface_type !== to.interface_type || binding.fields.length)) {
+            throw new TypeError("Capability bindings require matching interface types and no field mappings.");
         }
         for (const field of binding.fields) {
             if (!field || !Number.isInteger(field.from_field) || !Number.isInteger(field.to_field) ||

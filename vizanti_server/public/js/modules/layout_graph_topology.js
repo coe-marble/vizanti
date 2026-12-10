@@ -131,8 +131,12 @@ export function buildLayoutTopology(sources) {
                 const pairs = binding.fields.map(({ from_field, to_field }) => ({
                     from: output.item.layout.fields[from_field], to: input.item.layout.fields[to_field],
                 }));
+                const capability = output.item.interface_type;
+                const label = capability
+                    ? [capability, output.item.interface_variant || input.item.interface_variant].filter(Boolean).join(" · ")
+                    : "Binding";
                 links.push({ from: output.node, to: input.node, output, input, pairs,
-                    scope: binding.scope_component, source, kind: "signal", label: "Binding" });
+                    scope: binding.scope_component, source, kind: capability ? "capability" : "signal", label });
             }
         } else if (componentNodes.size) {
             connectScopedSignals(scriptPorts, links, conflicts);

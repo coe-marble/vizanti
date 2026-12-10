@@ -113,6 +113,53 @@ describe('layout inspector plugin', function () {
         assert.strictEqual(visibleLayoutNodes(updated, other.source, new Set()).links.length, 1);
     });
 
+    it('traces typed capabilities through a component without indexing a numeric stream', function () {
+        const source = '/boat/control';
+        const capabilityPort = (id, direction) => ({
+            ...graphPort(id, direction),
+            interface_type: 'maps::GridReader', interface_variant: '2D',
+        });
+        const provider = capabilityPort('provider/grid', 2);
+        const parent = capabilityPort('cascade/grid', 1);
+        const child = capabilityPort('pursuit/grid', 1);
+        const unbound = capabilityPort('unbound/grid', 1);
+        const message = {
+            source, revision: 1, ports: [],
+            components: [
+                { ...component('provider'), slot: 'map', ports: [provider] },
+                { ...component('cascade'), slot: 'controller', ports: [parent] },
+                { ...component('pursuit', 'cascade'), slot: 'outer', ports: [child] },
+                { ...component('unbound'), slot: 'controller', ports: [unbound] },
+            ],
+            bindings: [
+                { from_port: provider.id, to_port: parent.id, scope_component: '', fields: [] },
+                { from_port: parent.id, to_port: child.id, scope_component: 'cascade', fields: [] },
+            ],
+        };
+        const store = new LayoutGraphStore('/boat/rpp_layout');
+        assert.strictEqual(store.updateLayout(message, GRAPH_TYPE), true);
+        assert.strictEqual(store.streams.size, 0);
+
+        const topology = buildLayoutTopology(store.sources);
+        const overview = visibleLayoutNodes(topology, source, new Set());
+        assert.deepStrictEqual(overview.links.map(link => [link.kind, link.output.item.id, link.input.item.id]), [
+            ['capability', provider.id, parent.id],
+        ]);
+        const cascade = topology.components.get(source).get('cascade');
+        const nestedLinks = layoutLinksForView(topology, new Set(cascade.children), source, cascade);
+        assert.deepStrictEqual(nestedLinks.map(link => [link.kind, link.output.item.id, link.input.item.id]), [
+            ['capability', parent.id, child.id],
+        ]);
+        assert.deepStrictEqual(traceLayoutPort(topology, source, child.id).peers.map(peer => [
+            peer.direction, peer.label, peer.port.item.id,
+        ]), [['From', 'maps::GridReader · 2D', parent.id]]);
+        assert.deepStrictEqual(traceLayoutPort(topology, source, unbound.id).peers, []);
+
+        child.interface_type = 'maps::OtherReader';
+        assert.strictEqual(store.updateLayout(message, GRAPH_TYPE), false);
+        assert.match(store.error, /matching interface types/);
+    });
+
     it('keeps the previous complete ScriptGraph when a replacement has an invalid hierarchy or binding', function () {
         const message = scriptGraph();
         const store = new LayoutGraphStore('/boat/rpp_layout');

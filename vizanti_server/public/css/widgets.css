@@ -1201,6 +1201,11 @@
 	color: var(--vizanti-success);
 }
 
+.layout-graph-key .layout-graph-capability-key::before {
+	border-top-style: dashed;
+	color: var(--vizanti-accent);
+}
+
 .layout-graph-svg {
 	width: 100%;
 	height: 100%;
@@ -1490,6 +1495,15 @@
 
 .layout-graph-arrow-signal {
 	fill: var(--vizanti-success);
+}
+
+.layout-graph-edge-capability {
+	stroke: var(--vizanti-accent);
+	stroke-dasharray: 3 3;
+}
+
+.layout-graph-arrow-capability {
+	fill: var(--vizanti-accent);
 }
 
 .layout-graph-conflicts h3,

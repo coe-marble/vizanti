@@ -151,6 +151,7 @@ export function createLayoutGraph(root) {
           <div class="layout-graph-key">
             <span class="layout-graph-ros-key">ROS topic</span>
             <span class="layout-graph-signal-key" hidden>Scoped signal</span>
+            <span class="layout-graph-capability-key" hidden>Capability</span>
             <span class="layout-graph-compatibility-key" hidden>Compatible fields</span>
           </div>
         </div>
@@ -191,6 +192,7 @@ export function createLayoutGraph(root) {
     const conflicts = root.querySelector(".layout-graph-conflicts");
     const rosKey = root.querySelector(".layout-graph-ros-key");
     const signalKey = root.querySelector(".layout-graph-signal-key");
+    const capabilityKey = root.querySelector(".layout-graph-capability-key");
     const compatibilityKey = root.querySelector(".layout-graph-compatibility-key");
     const details = root.querySelector(".layout-graph-details");
     const markerId = `layout-graph-arrow-${++graphId}`;
@@ -381,10 +383,12 @@ export function createLayoutGraph(root) {
             anchors.set(port, boundary ? height + 15 : height - 4);
             const row = element("button", `layout-graph-port layout-graph-port-${directionLabel[item.direction]?.toLowerCase() || "other"}`);
             row.type = "button";
-            row.title = [...new Set([name, directionLabel[item.direction], item.role, item.topic, item.id].filter(Boolean))].join(" · ");
+            row.title = [...new Set([name, directionLabel[item.direction], item.role, item.interface_type,
+                item.interface_variant, item.topic, item.id].filter(Boolean))].join(" · ");
             const direction = item.direction === INPUT ? "IN" : item.direction === OUTPUT ? "OUT" : "—";
             if (!boundary) row.append(element("span", "layout-graph-port-direction", direction));
-            row.append(element("span", "layout-graph-port-name", name));
+            const displayName = item.interface_variant ? `${name} (${item.interface_variant})` : name;
+            row.append(element("span", "layout-graph-port-name", displayName));
             row.addEventListener("click", () => inspect(node, item));
             card.append(row);
             height += boundary ? 34 : 28;
@@ -520,12 +524,16 @@ export function createLayoutGraph(root) {
         });
         if (kind !== "hierarchy") path.setAttribute("marker-end", `url(#${markerId}-${kind})`);
         const title = svgElement("title");
-        title.textContent = link.kind === "signal" ? [link.label,
-            links.flatMap(signal => signal.pairs.map(({ from, to }) =>
-                from.name === to.name ? from.name : `${from.name} → ${to.name}`)).join(", "),
-        ].filter(Boolean).join(" · ")
-            : link.pairs ? `${link.label} · ${link.pairs.length} matching fields`
+        if (link.kind === "capability") {
+            title.textContent = link.label;
+        } else if (link.kind === "signal") {
+            const fields = links.flatMap(signal => signal.pairs.map(({ from, to }) =>
+                from.name === to.name ? from.name : `${from.name} → ${to.name}`));
+            title.textContent = [link.label, fields.join(", ")].filter(Boolean).join(" · ");
+        } else {
+            title.textContent = link.pairs ? `${link.label} · ${link.pairs.length} matching fields`
                 : link.port ? `${link.label} · ${link.port.item.topic}` : link.label;
+        }
         path.append(title);
         scene.append(path);
         drawnLinks.push({ links, path, from, to });
@@ -558,7 +566,7 @@ export function createLayoutGraph(root) {
         }
         const sources = [...new Set([...visible].filter(node => !node.topic).map(node => node.source))];
         const nodes = [...visible].filter(node => !node.script);
-        rosKey.hidden = signalKey.hidden = true;
+        rosKey.hidden = signalKey.hidden = capabilityKey.hidden = true;
         compatibilityKey.hidden = !links.some(link => link.kind === "compatible");
         showConflicts(source, scope);
         if (!nodes.length && !scope?.ports.length && (scope || !sources.length)) {
@@ -573,7 +581,7 @@ export function createLayoutGraph(root) {
             class: "layout-graph-svg", "aria-label": `Layout graph for ${scope?.title || source || latest.topic}`,
         });
         const defs = svgElement("defs");
-        for (const kind of ["ros", "compatible", "signal"]) {
+        for (const kind of ["ros", "compatible", "signal", "capability"]) {
             const marker = svgElement("marker", {
                 id: `${markerId}-${kind}`, viewBox: "0 0 10 10", refX: 10, refY: 5,
                 markerWidth: 6, markerHeight: 6, orient: "auto",
@@ -610,6 +618,7 @@ export function createLayoutGraph(root) {
             drawScriptBand(scene, band);
         }
         rosKey.hidden = !edges.some(edge => edge.kind === "ros");
+        capabilityKey.hidden = !edges.some(edge => edge.kind === "capability");
         const signals = edges.filter(edge => edge.kind === "signal");
         signalKey.hidden = !signals.length;
         signalKey.textContent = signals.some(edge => edge.links[0].scope !== undefined)
@@ -770,8 +779,11 @@ export function createLayoutGraph(root) {
             return { field: candidate, value, button };
         });
 
-        if (!item.topic && !trace.peers.length && !trace.conflicts.length) return;
+        const unbound = item.interface_type && item.direction === INPUT &&
+            !trace.peers.some(peer => peer.direction === "From");
+        if (!item.topic && !trace.peers.length && !trace.conflicts.length && !unbound) return;
         connections.append(element("h3", "", "Connections"));
+        if (unbound) connections.append(element("p", "", "Unbound"));
         if (item.topic) {
             const verb = item.direction === INPUT ? "Subscribes to" : item.direction === OUTPUT ? "Publishes on" : "Advertises";
             connections.append(element("p", "", `${verb} ${item.topic}`));
@@ -831,8 +843,9 @@ export function createLayoutGraph(root) {
             sampleStatus.textContent = sample
                 ? `${stale ? "Stale" : "Last sample"} · ${age.toFixed(1)} s ago` : "Waiting for samples";
         }
-        const description = type === ESTIMATE_TYPE ? "Full state and covariance" :
-            type === SAMPLE_TYPE && item.role === "state" ? "State resource" : item.role;
+        const description = item.interface_type ||
+            (type === ESTIMATE_TYPE ? "Full state and covariance" :
+                type === SAMPLE_TYPE && item.role === "state" ? "State resource" : item.role);
         detailHint.textContent = [node.title, directionLabel[item.direction], description].filter(Boolean).join(" · ");
         for (const { field: candidate, value } of fieldRows) {
             value.textContent = sample ? formatSampleValues(valuesFor(sample, candidate))
@@ -846,9 +859,11 @@ export function createLayoutGraph(root) {
             name: item.name,
             direction: directionLabel[item.direction] || "Unspecified",
             role: item.role,
+            interface_type: item.interface_type || undefined,
+            interface_variant: item.interface_variant || undefined,
             topic: item.topic,
             topic_type: item.topic_type || undefined,
-            value_count: item.layout.value_count,
+            value_count: item.interface_type ? undefined : item.layout.value_count,
         };
         if (field) info.field = field;
         if (sample) {
