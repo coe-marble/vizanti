@@ -15,6 +15,7 @@ let guiMessages = guiMessagesModule;
 let tf = endpointService.getTf();
 let settings = persistentModule.settings;
 let Status = StatusModule.Status;
+const operator = window.vizantiOperator;
 
 let endpointConfiguration = null;
 let endpointConfigurationEditor;
@@ -115,7 +116,7 @@ if(settings.hasOwnProperty("{uniqueID}")){
 
 	colourpicker.value = loaded_data.color ?? "#54db67";
 	throttle.value = loaded_data.throttle ?? 100;
-	pathTimeout.value = loaded_data.path_timeout_seconds ?? 0;
+	pathTimeout.value = loaded_data.path_timeout_seconds ?? pathTimeout.defaultValue;
 }else{
 	saveSettings();
 }
@@ -197,6 +198,7 @@ function refreshPathFrame() {
 
 //Rendering
 async function drawPath(){
+	if (operator?.isLayerVisible("{uniqueID}") === false) return;
 
 	const wid = canvas.width;
     const hei = canvas.height;
@@ -294,6 +296,11 @@ window.addEventListener("tf_fixed_frame_changed", refreshPathFrame);
 window.addEventListener("tf_changed", refreshPathFrame);
 window.addEventListener("map_georeference_changed", refreshPathFrame);
 window.addEventListener("view_changed", drawPath);
+function applyOperatorLayerVisibility(event) {
+	// Keep the topic live and render the most recent path when shown again.
+	if (event.detail.id === "{uniqueID}" && event.detail.visible) drawPath();
+}
+if (operator) window.addEventListener("operator_layer_visibility", applyOperatorLayerVisibility);
 window.addEventListener('resize', resizeScreen);
 window.addEventListener('orientationchange', resizeScreen);
 window.addEventListener("remove_widget", function removePath(event) {
@@ -304,6 +311,7 @@ window.addEventListener("remove_widget", function removePath(event) {
 	window.removeEventListener("tf_changed", refreshPathFrame);
 	window.removeEventListener("map_georeference_changed", refreshPathFrame);
 	window.removeEventListener("view_changed", drawPath);
+	window.removeEventListener("operator_layer_visibility", applyOperatorLayerVisibility);
 	window.removeEventListener("resize", resizeScreen);
 	window.removeEventListener("orientationchange", resizeScreen);
 	window.removeEventListener("remove_widget", removePath);

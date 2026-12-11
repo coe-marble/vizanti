@@ -7,10 +7,14 @@ export class Status {
         this._pendingMessage = null;
         this._lastStatus = null;
         this._lastMessage = null;
+        const operator = window.vizantiOperator;
+        const languageUpdate = () => this._applyStatus(this._pendingStatus, this._pendingMessage);
+        if (operator) window.addEventListener("operator_language_changed", languageUpdate);
 
         this._updateInterval = setInterval(() => {
-            if (!this.icon == null || !this.icon.isConnected || this.message == null || !this.message.isConnected) {
+            if (!this.icon?.isConnected || !this.message?.isConnected) {
                 clearInterval(this._updateInterval);
+                if (operator) window.removeEventListener("operator_language_changed", languageUpdate);
                 return;
             }
 
@@ -23,9 +27,24 @@ export class Status {
     }
 
     _applyStatus(status, message) {
+        if (!this.icon?.isConnected || !this.message?.isConnected) return;
         // Reset classes
         this.icon.classList.remove("icon-error", "icon-warn");
         this.message.classList.remove("status-error", "status-warn");
+
+        const operator = window.vizantiOperator;
+        if (operator) {
+            if (status === "warn") this.icon.classList.add("icon-warn");
+            if (status === "error") this.icon.classList.add("icon-error");
+            const parameters = message?.parameters;
+            const translated = parameters?.missionKey
+                ? { ...parameters, mission: parameters.missionName || (parameters.missionId
+                    ? operator.defaultMissionName(parameters.missionKey, parameters.missionId)
+                    : operator.t(parameters.missionKey)) } : parameters;
+            const fallback = { ok: "ready", warn: "attention", error: "unavailable" };
+            this.message.textContent = operator.t(message?.key ?? fallback[status] ?? "ready", translated);
+            return;
+        }
 
         // Apply new state
         switch (status) {

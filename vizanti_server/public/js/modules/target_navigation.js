@@ -4,12 +4,17 @@ import { recordVehicleActivity } from "./vehicle_activity.js";
 
 const actionType = "marble_ros2_interfaces/action/NavigateToTarget";
 const activeActions = new Map();
+const operator = window.vizantiOperator;
 let dialog;
 let readTarget;
 
-function recordActivity(run, message) {
+function recordActivity(run, message, key, parameters = {}) {
+	if (operator) {
+		message = operator.t(key, parameters);
+		run.localizedActivity = { key, parameters };
+	}
 	run.activity = message;
-	recordVehicleActivity(run.vehicleId, message);
+	recordVehicleActivity(run.vehicleId, message, run.localizedActivity);
 	if (dialog.open && dialog.querySelector("select[name=vehicle]").value === run.vehicleId) {
 		dialog.querySelector("[role=status]").textContent = message;
 	}
@@ -73,6 +78,29 @@ function createDialog() {
 	});
 	element.querySelector("[data-cancel]").addEventListener("click", cancelNavigation);
 	element.querySelector("[data-close]").addEventListener("click", () => element.close());
+	if (operator) {
+		const labels = {
+			"h3": "target", ".comment": "targetSnapshot", 'label[for="target_navigation_vehicle"]': "vehicle",
+			'label[for="target_navigation_maneuver"]': "maneuver", 'option[value="1"]': "approach",
+			'option[value="2"]': "orbitClockwise", 'option[value="3"]': "orbitCounterclockwise",
+			'label[for="target_navigation_distance"]': "targetRadius", 'button[type="submit"]': "submitTarget",
+			"[data-cancel]": "cancelNavigation", "[data-close]": "close",
+		};
+		for (const [selector, key] of Object.entries(labels)) {
+			const label = element.querySelector(selector);
+			label.dataset.i18n = key;
+			label.textContent = operator.t(key);
+		}
+		window.addEventListener("operator_language_changed", () => {
+			for (const run of activeActions.values()) {
+				if (!run.localizedActivity) continue;
+				run.activity = operator.t(run.localizedActivity.key, run.localizedActivity.parameters);
+				if (element.querySelector("select[name=vehicle]").value === run.vehicleId) {
+					element.querySelector("[role=status]").textContent = run.activity;
+				}
+			}
+		});
+	}
 	document.body.appendChild(element);
 	return element;
 }
@@ -82,17 +110,30 @@ export function openTargetNavigation(getTarget) {
 	if (!target) return;
 	dialog ??= createDialog();
 	readTarget = getTarget;
-	dialog.querySelector("[data-target]").textContent = `${target.name || "AIS vessel"} · MMSI ${target.mmsi}`;
+	dialog.querySelector("[data-target]").textContent = `${target.name || (operator ? operator.t("aisVessel") : "AIS vessel")} · MMSI ${target.mmsi}`;
 	const vehicles = getRegisteredVehicles().filter(vehicle => vehicle.adapterConfiguration?.adapterId === "ros2");
 	const selector = dialog.querySelector("select[name=vehicle]");
-	selector.replaceChildren(new Option("Select vehicle", ""));
+	const placeholder = new Option(operator ? operator.t("chooseVehicle") : "Select vehicle", "");
+	if (operator) placeholder.dataset.i18n = "chooseVehicle";
+	selector.replaceChildren(placeholder);
 	for (const vehicle of vehicles) {
-		const label = vehicle.namespace ? `${vehicle.name} (${vehicle.namespace})` : vehicle.name;
+		const label = !operator && vehicle.namespace ? `${vehicle.name} (${vehicle.namespace})` : vehicle.name;
 		selector.add(new Option(label, vehicle.id));
 	}
-	const selectedId = getSelectedVehicle()?.id;
+	const selectedId = getSelectedVehicle()?.id ?? operator?.selectedVehicleId();
 	selector.value = vehicles.find(vehicle => vehicle.id === selectedId)?.id ?? (vehicles.length === 1 ? vehicles[0].id : "");
-	dialog.querySelector("[role=status]").textContent = vehicles.length ? "" : "Configure a ROS2 Robot Model first.";
+	if (operator) {
+		dialog.querySelector('label[for="target_navigation_vehicle"]').hidden = true;
+		selector.hidden = true;
+		dialog.querySelector(".operator-vehicle-choices")?.remove();
+		selector.after(operator.vehicleChoices(vehicles, selector.value, id => {
+			selector.value = id;
+			selector.dispatchEvent(new Event("change"));
+		}));
+	}
+	dialog.querySelector("[role=status]").textContent = vehicles.length ? "" :
+		operator ? operator.t("noVehicles") : "Configure a ROS2 Robot Model first.";
+	if (operator) dialog.querySelector("input[name=distance]").value = operator.targetRadius();
 	updateControls();
 	if (!dialog.open) dialog.showModal();
 }
@@ -103,7 +144,8 @@ async function submitNavigation(event) {
 	const target = readTarget();
 	const status = dialog.querySelector("[role=status]");
 	if (!target) {
-		status.textContent = "No current AIS position. Select the vessel again once a report arrives.";
+		status.textContent = operator ? operator.t("targetUnavailable") :
+			"No current AIS position. Select the vessel again once a report arrives.";
 		return;
 	}
 	const configuration = vehicleConfiguration(fields.vehicle.value);
@@ -112,12 +154,15 @@ async function submitNavigation(event) {
 	if (activeActions.has(address)) return;
 	const standOff = fields.distance.valueAsNumber;
 	if (!Number.isFinite(standOff) || standOff < 0) {
-		status.textContent = "Enter a stand-off distance of 0 m or more.";
+		status.textContent = operator ? operator.t("invalidRadius") : "Enter a stand-off distance of 0 m or more.";
 		return;
 	}
 	const run = { vehicleId: fields.vehicle.value, lastFeedback: "", cancelRequested: false };
 	activeActions.set(address, run);
-	recordActivity(run, `Sending ${fields.maneuver.selectedOptions[0].textContent.toLowerCase()} for ${target.name || target.mmsi} (${standOff} m).`);
+	operator?.workspace.setNavigationActive(run, true);
+	const targetName = target.name || target.mmsi;
+	recordActivity(run, `Sending ${fields.maneuver.selectedOptions[0].textContent.toLowerCase()} for ${targetName} (${standOff} m).`,
+		"targetSending", { name: targetName, distance: standOff });
 	updateControls();
 	try {
 		run.handle = await endpointService.runAction(configuration, {
@@ -130,27 +175,39 @@ async function submitNavigation(event) {
 		}, {
 			requireConnected: true,
 			onGoalAccepted() {
-				recordActivity(run, "Target navigation accepted.");
+				recordActivity(run, "Target navigation accepted.", "missionAccepted", targetMission());
 				if (run.cancelRequested) void sendTargetCancellation(run);
 			},
 			onFeedback: ({ activity }) => {
 				if (typeof activity !== "string" || !activity || activity === run.lastFeedback) return;
 				run.lastFeedback = activity;
-				recordActivity(run, activity);
+				const key = activity === "Planning stand-off route." ? "targetPlanning" :
+					activity === "Following stand-off route." ? "targetFollowing" : "targetProgress";
+				recordActivity(run, activity, key);
 			},
 		});
 		if (run.cancelRequested) void sendTargetCancellation(run);
 		updateControls();
 		const outcome = await run.handle.result;
-		if (outcome.status === 4 && !outcome.result?.error_code) recordActivity(run, "Target navigation completed.");
-		else if (outcome.status === 5) recordActivity(run, "Target navigation cancelled.");
-		else recordActivity(run, outcome.result?.error_msg || `Target navigation ended with status ${outcome.status}.`);
+		if (outcome.status === 4 && !outcome.result?.error_code) {
+			recordActivity(run, "Target navigation completed.", "missionCompleted", targetMission());
+		} else if (outcome.status === 5) {
+			recordActivity(run, "Target navigation cancelled.", "missionCancelled", targetMission());
+		} else {
+			recordActivity(run, outcome.result?.error_msg || `Target navigation ended with status ${outcome.status}.`,
+				"missionFailed", targetMission());
+		}
 	} catch (error) {
-		recordActivity(run, `Target navigation failed: ${error.message}`);
+		recordActivity(run, `Target navigation failed: ${error.message}`, "missionFailed", targetMission());
 	} finally {
 		activeActions.delete(address);
+		operator?.workspace.setNavigationActive(run, false);
 		updateControls();
 	}
+}
+
+function targetMission() {
+	return { missionKey: "target", mission: operator?.t("target") };
 }
 
 async function cancelNavigation() {
@@ -172,10 +229,10 @@ async function sendTargetCancellation(run) {
 	run.cancelSending = true;
 	try {
 		await run.handle.cancel();
-		recordActivity(run, "Target navigation cancellation requested.");
+		recordActivity(run, "Target navigation cancellation requested.", "missionCancelling", targetMission());
 	} catch (error) {
 		run.cancelRequested = false;
-		recordActivity(run, `Could not cancel target navigation: ${error.message}`);
+		recordActivity(run, `Could not cancel target navigation: ${error.message}`, "missionCancelFailed", targetMission());
 		updateControls();
 	} finally {
 		run.cancelSending = false;

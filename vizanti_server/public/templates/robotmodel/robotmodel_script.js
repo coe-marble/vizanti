@@ -1,5 +1,6 @@
 const { bindModalAction, getClickDelay, isTouchInput, isTouchTap } =
 	await import(`${base_url}/js/modules/input_gestures.js`);
+const operator = window.vizantiOperator;
 const { mapVesselAtPoint } = await import(`${base_url}/js/modules/map_vessel_selection.js`);
 const { cancelVehicleTargetNavigation } =
 	await import(`${base_url}/js/modules/target_navigation.js`);
@@ -100,22 +101,53 @@ for (const tab of modalTabs) {
 	});
 }
 
+let operatorStopMessage;
+function showOperatorStop(key, parameters = {}) {
+	operatorStopMessage = { key, parameters };
+	stopStatus.textContent = operator.t(key, parameters);
+	recordVehicleActivity("{uniqueID}", stopStatus.textContent, operatorStopMessage);
+}
+
+if (operator) {
+	const heading = document.getElementById("{uniqueID}_modal").querySelector("h3");
+	heading.dataset.i18n = "vehicleLog";
+	heading.textContent = operator.t("vehicleLog");
+	modalTabs[0].dataset.i18n = "log";
+	modalTabs[0].textContent = operator.t("log");
+	stopButton.dataset.i18n = "cancelAll";
+	stopButton.textContent = operator.t("cancelAll");
+	stopButton.hidden = !operator.vehicles.get("{uniqueID}")?.allowCancel;
+	targetNavigationEmpty.dataset.i18n = "noActivity";
+	targetNavigationEmpty.textContent = operator.t("noActivity");
+	window.addEventListener("operator_language_changed", () => {
+		renderVehicleActivity();
+		if (operatorStopMessage) {
+			stopStatus.textContent = operator.t(operatorStopMessage.key, operatorStopMessage.parameters);
+		}
+	});
+}
+
 stopButton.addEventListener("click", async () => {
 	const vehicle = getCurrentVehicle();
-	const log = message => recordVehicleActivity(vehicle.id, message);
+	const log = message => { if (!operator) recordVehicleActivity(vehicle.id, message); };
 	stopButton.disabled = true;
 	stopStatus.hidden = false;
-	stopStatus.textContent = "Cancelling missions…";
-	log("Requested cancellation of all vehicle missions.");
+	if (operator) showOperatorStop("cancellingAll");
+	else {
+		stopStatus.textContent = "Cancelling missions…";
+		log("Requested cancellation of all vehicle missions.");
+	}
 	try {
 		window.dispatchEvent(new CustomEvent("vehicle_stop_requested", { detail: vehicle }));
 		cancelVehicleMissions(vehicle.id);
 		void cancelVehicleTargetNavigation(vehicle.id).catch(error => log(error.message));
 		const result = await cancelVehicleGoals(vehicle.adapterConfiguration, log);
-		stopStatus.textContent = result.incomplete ? "Some mission cancellations could not be checked." :
+		if (operator) showOperatorStop(result.incomplete ? "cancelIncomplete" : "cancelledCount", { count: result.cancelled });
+		else stopStatus.textContent = result.incomplete ? "Some mission cancellations could not be checked." :
 			`${result.cancelled} goals accepted cancellation.`;
 	} catch (error) {
-		stopStatus.textContent = error.message;
+		if (operator) showOperatorStop("cancelAllFailed");
+		else stopStatus.textContent = error.message;
 		log(`Stop request failed: ${error.message}`);
 	} finally {
 		stopButton.disabled = false;
@@ -125,12 +157,16 @@ stopButton.addEventListener("click", async () => {
 function renderVehicleActivity() {
 	const activity = getVehicleActivity("{uniqueID}");
 	targetNavigationEmpty.hidden = activity.length > 0;
-	targetNavigationLog.replaceChildren(...[...activity].reverse().map(({ stamp, message }) => {
+	targetNavigationLog.replaceChildren(...[...activity].reverse().map(({ stamp, message, key, parameters }) => {
 		const row = document.createElement("li");
 		const time = document.createElement("time");
 		time.dateTime = stamp;
-		time.textContent = new Date(stamp).toLocaleString();
-		row.append(time, ` ${message}`);
+		time.textContent = new Date(stamp).toLocaleString(operator?.locale());
+		const localized = parameters?.missionKey && operator
+			? { ...parameters, mission: parameters.missionName || (parameters.missionId
+				? operator.defaultMissionName(parameters.missionKey, parameters.missionId)
+				: operator.t(parameters.missionKey)) } : parameters;
+		row.append(time, ` ${operator ? operator.t(key ?? "activityUpdate", localized) : message}`);
 		return row;
 	}));
 }
@@ -534,7 +570,7 @@ function updateVehicleSelection(event) {
 	icon.style.backgroundColor = isSelected
 		? "rgba(255, 255, 255, 1.0)"
 		: "rgba(124, 124, 124, 0.3)";
-	icon.title = isSelected
+	icon.title = operator ? getCurrentVehicle().name : isSelected
 		? `Selected vehicle: ${event.detail.name}. Double-click for settings.`
 		: "Click to select. Double-click for settings.";
 	drawRobot();
@@ -545,7 +581,8 @@ updateVehicleSelection({ detail: vehicleSelectionModule.getSelectedVehicle() });
 registerCurrentVehicle();
 
 function robotOnMapHit(event) {
-	if (event.button !== 0 || !canvas.isConnected || event.target.closest?.(".inputelement") ||
+	if (operator?.isLayerVisible("{uniqueID}") === false ||
+		event.button !== 0 || !canvas.isConnected || event.target.closest?.(".inputelement") ||
 		mapVesselAtPoint(event.clientX, event.clientY)) {
 		return false;
 	}

@@ -26,6 +26,7 @@ install(DIRECTORY
   public
   DESTINATION share/${PROJECT_NAME}
 )
+install(DIRECTORY ../vizanti/settings DESTINATION share/${PROJECT_NAME})
 
 install(PROGRAMS
   scripts/__init__.py

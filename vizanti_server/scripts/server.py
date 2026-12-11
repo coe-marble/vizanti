@@ -10,6 +10,7 @@ import gzip
 import hashlib
 import shutil
 import sys
+from copy import deepcopy
 from functools import lru_cache
 from urllib.parse import urlencode
 from urllib.request import urlopen
@@ -43,6 +44,7 @@ param_port = 5000
 param_port_rosbridge = 5001
 param_compression = "none"
 param_default_widget_config = ""
+param_default_operator_settings = ""
 param_behavior_tree_folder = os.path.join(
 	os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")),
 	"vizanti/btmanager/behavior_trees",
@@ -59,6 +61,8 @@ bt_file_manager = BtFileManager()
 bt_run_manager = BtRunManager()
 service_handler = None
 manual_tf = None
+operator_workspace_lock = threading.Lock()
+operator_workspace_state = None
 
 
 class ManualMapTransforms:
@@ -189,6 +193,271 @@ def index():
 		'index.html', base_url=param_base_url, vehicle_activity_session=VEHICLE_ACTIVITY_SESSION,
 	)
 
+def operator_page():
+	return render_template(
+		'operator.html', base_url=param_base_url, vehicle_activity_session=VEHICLE_ACTIVITY_SESSION,
+	)
+
+def operator_settings_directory():
+	source = Path(__file__).resolve().parents[2] / "vizanti" / "settings"
+	if source.is_dir():
+		return source
+	return Path(app.static_folder).parent / "settings"
+
+def operator_settings_files():
+	root = operator_settings_directory().resolve()
+	return sorted(
+		path.name for path in root.glob("*.json")
+		if path.is_file() and path.resolve().parent == root
+	)
+
+def operator_workspace_file():
+	root = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "vizanti"
+	address = hashlib.sha256(f"{param_port}:{param_base_url}/operator".encode()).hexdigest()[:16]
+	return root / f"operator-{address}.json"
+
+def load_operator_workspace():
+	global operator_workspace_state
+	if operator_workspace_state is None:
+		try:
+			operator_workspace_state = json.loads(operator_workspace_file().read_text(encoding="utf-8"))
+		except FileNotFoundError:
+			operator_workspace_state = {"selected": "", "layouts": {}}
+	return operator_workspace_state
+
+def save_operator_workspace(state):
+	global operator_workspace_state
+	path = operator_workspace_file()
+	path.parent.mkdir(parents=True, exist_ok=True)
+	temporary = path.with_suffix(".tmp")
+	try:
+		temporary.write_text(json.dumps(state, allow_nan=False), encoding="utf-8")
+		temporary.replace(path)
+	finally:
+		temporary.unlink(missing_ok=True)
+	operator_workspace_state = state
+
+def operator_workspace_snapshot(state, files):
+	default = param_default_operator_settings or next(iter(files), "")
+	selected = state["selected"] if state["selected"] in files else default
+	profile = state["layouts"].get(selected)
+	version = ""
+	if selected in files:
+		try:
+			stat = (operator_settings_directory() / selected).stat()
+			version = f"{stat.st_mtime_ns}:{stat.st_size}"
+		except FileNotFoundError:
+			pass
+	return dict(selected=selected, layoutVersion=version, entries=profile["entries"] if profile else {},
+	            pristine=profile is None)
+
+def finite_operator_number(value):
+	return type(value) in (float, int) and -sys.float_info.max <= value <= sys.float_info.max
+
+def valid_operator_mission(value):
+	if not isinstance(value, dict) or value.get("type") not in ("waypoints", "survey"):
+		return False
+	settings = value.get("settings")
+	if not isinstance(settings, dict):
+		return False
+
+	def valid_point(point):
+		return (isinstance(point, dict) and finite_operator_number(point.get("x"))
+		        and finite_operator_number(point.get("y"))
+		        and (point.get("z") is None or finite_operator_number(point["z"])))
+
+	for field in ("points", "polygon"):
+		if field in settings and (not isinstance(settings[field], list) or not all(map(valid_point, settings[field]))):
+			return False
+	for field in ("start_marker", "end_marker"):
+		if settings.get(field) is not None and not valid_point(settings[field]):
+			return False
+	for field in ("fixed_frame", "mission_name", "operator_vehicle_id"):
+		if field in settings and not isinstance(settings[field], str):
+			return False
+	reference = settings.get("mission_georeference")
+	if reference is None:
+		return True
+	if not isinstance(reference, dict) or not isinstance(reference.get("frameId"), str):
+		return False
+	if reference.get("datum") is not None:
+		for name, fields in (
+			("datum", ("latitude", "longitude", "altitude")),
+			("mapPlane", ("a", "b", "c", "d", "x", "y")),
+			("framePlane", ("a", "b", "c", "d", "x", "y")),
+		):
+			coordinates = reference.get(name)
+			if not isinstance(coordinates, dict) or not all(finite_operator_number(coordinates.get(field)) for field in fields):
+				return False
+	return True
+
+def valid_operator_entry(key, value):
+	if key == "language":
+		return value is None or value in ("en", "hr")
+	if key == "radius":
+		return value is None or finite_operator_number(value) and value >= 0
+	if re.fullmatch(r"(?:grid|layer):[a-zA-Z0-9_-]+", key) and key.split(":")[1] != "__proto__":
+		return value is None or isinstance(value, bool)
+	if re.fullmatch(r"chart:[a-zA-Z0-9_-]+:[a-z]+", key) and key.split(":")[1] != "__proto__":
+		return value is None or isinstance(value, bool) or value in ("street", "satellite", "none", "off", "10m", "100m")
+	if re.fullmatch(r"mission:operator_mission_\d{1,15}", key):
+		return value is None or valid_operator_mission(value)
+	return False
+
+def operator_workspace():
+	files = operator_settings_files()
+	with operator_workspace_lock:
+		state = load_operator_workspace()
+		if request.method == "GET":
+			return jsonify(operator_workspace_snapshot(state, files))
+		update = request.get_json(silent=True)
+		if not isinstance(update, dict):
+			return jsonify(error="workspaceUnavailable"), 400
+		snapshot = operator_workspace_snapshot(state, files)
+		if update.get("selected") != snapshot["selected"]:
+			return jsonify(snapshot), 409
+		state = deepcopy(state)
+		if "select" in update:
+			filename = update["select"]
+			if filename not in files:
+				return jsonify(error="settingsNotFound"), 404
+			state["selected"] = filename
+			save_operator_workspace(state)
+			return jsonify(operator_workspace_snapshot(state, files))
+		selected = snapshot["selected"]
+		if selected not in files:
+			return jsonify(error="settingsNotFound"), 404
+		if update.get("initialize") and not snapshot["pristine"]:
+			return jsonify(snapshot)
+		profile = state["layouts"].setdefault(selected, {"entries": {}, "nextMissionId": 0})
+		if update.get("reserveMission"):
+			mission_id = profile["nextMissionId"]
+			profile["nextMissionId"] += 1
+			save_operator_workspace(state)
+			return jsonify(id=f"operator_mission_{mission_id}")
+		changes = update.get("changes")
+		if not isinstance(changes, dict):
+			return jsonify(error="workspaceUnavailable"), 400
+		entries = profile["entries"]
+		conflicts = []
+		for key, change in changes.items():
+			if not isinstance(change, dict) or "value" not in change or not valid_operator_entry(key, change["value"]):
+				return jsonify(error="workspaceUnavailable"), 400
+			current = entries.get(key)
+			value = change["value"]
+			# Compare only the record being edited, so independent changes can merge.
+			if current != change.get("before") and current != value:
+				conflicts.append(key)
+			elif value is None:
+				entries.pop(key, None)
+			else:
+				entries[key] = value
+				if key.startswith("mission:"):
+					profile["nextMissionId"] = max(profile["nextMissionId"], int(key.rsplit("_", 1)[1]) + 1)
+		if entries != snapshot["entries"]:
+			try:
+				save_operator_workspace(state)
+			except ValueError:
+				return jsonify(error="workspaceUnavailable"), 400
+		return jsonify(**operator_workspace_snapshot(state, files), conflicts=conflicts)
+
+def operator_layout():
+	"""Read developer settings and expose only the fields used by the operator view."""
+	root = operator_settings_directory().resolve()
+	files = operator_settings_files()
+	with operator_workspace_lock:
+		workspace = operator_workspace_snapshot(load_operator_workspace(), files)
+	selected = workspace["selected"]
+	result = dict(files=files, selected=selected, vehicles=[], settings=None, workspace=workspace)
+	if not selected:
+		return jsonify(result)
+	if selected not in files:
+		return jsonify(**result, error="settingsNotFound"), 404
+
+	try:
+		settings = json.loads((root / selected).read_text(encoding="utf-8"))
+		if not isinstance(settings, dict) or not isinstance(settings.get("navbar"), list):
+			raise ValueError("Expected exported Vizanti settings with a navbar")
+	except (OSError, ValueError):
+		app.logger.exception("Could not read operator settings %r", selected)
+		return jsonify(**result, error="invalidLayout"), 400
+
+	visible_types = {"satelite", "map", "grid", "gridcells", "ais", "path", "robotmodel"}
+	view = settings.get("view")
+	operator_settings = dict(navbar=[], view=view if isinstance(view, dict) else {})
+	missions = {}
+	fixed_frame = ""
+	seen = set()
+	for widget in settings["navbar"]:
+		if not isinstance(widget, dict) or not isinstance(widget.get("id"), str):
+			continue
+		vehicle_id = widget["id"]
+		if not re.fullmatch(r"[a-zA-Z0-9_-]+", vehicle_id):
+			continue
+		widget_type = widget.get("type")
+		if not isinstance(widget_type, str):
+			continue
+		model = settings.get(vehicle_id)
+		# The default developer layout lists its Grid before any grid settings are saved.
+		if widget_type == "grid" and model is None:
+			model = {}
+		if not isinstance(model, dict):
+			continue
+		if widget_type == "settings" and isinstance(model.get("fixed_frame"), str):
+			fixed_frame = fixed_frame or model["fixed_frame"]
+		if widget_type == "tf" and isinstance(model.get("origin_frame"), str):
+			fixed_frame = model["origin_frame"] or fixed_frame
+		if widget_type in ("waypoints", "survey"):
+			config = model.get("navigate_through_poses_endpoint_configuration")
+			if isinstance(config, dict) and config.get("mode") == "robotmodel":
+				robot_id = config.get("robotModelId")
+				endpoint = config.get("endpointConfiguration") or {}
+				if isinstance(robot_id, str) and isinstance(endpoint, dict):
+					missions[(robot_id, widget_type)] = (
+						model.get("fixed_frame"),
+						endpoint.get("manualEndpointId") or endpoint.get("endpointId"),
+					)
+		if widget_type in visible_types and vehicle_id not in operator_settings:
+			operator_settings["navbar"].append(dict(id=vehicle_id, type=widget_type))
+			operator_settings[vehicle_id] = model
+		if widget_type != "robotmodel" or vehicle_id in seen:
+			continue
+		adapter = model.get("adapter_configuration") or {}
+		if not isinstance(adapter, dict) or adapter.get("adapterId", "ros2") != "ros2":
+			continue
+		values = adapter.get("values") or {}
+		if not isinstance(values, dict):
+			continue
+		namespace = values.get("namespace", model.get("namespace", ""))
+		frame = values.get("tfFrame") or model.get("frame")
+		name = model.get("robotName") or vehicle_id
+		if not all(isinstance(value, str) for value in (namespace, frame, name)):
+			continue
+		namespace = namespace.strip().strip("/")
+		frame = frame.strip().lstrip("/")
+		if not frame:
+			continue
+		result["vehicles"].append(dict(
+			id=vehicle_id, name=name.strip() or vehicle_id, namespace=namespace,
+			frame=frame, allowCancel=model.get("operator_allow_cancel") is not False,
+		))
+		seen.add(vehicle_id)
+	for vehicle in result["vehicles"]:
+		namespace = vehicle["namespace"]
+		default_frame = f"{namespace}/map" if namespace else "map"
+		vehicle["missions"] = {}
+		for mission_type in ("waypoints", "survey"):
+			frame, action = missions.get((vehicle["id"], mission_type), (None, None))
+			vehicle["missions"][mission_type] = dict(
+				frame=frame if isinstance(frame, str) and frame else default_frame,
+				action=action if isinstance(action, str) and action else "navigate_through_poses",
+			)
+	if not fixed_frame and result["vehicles"]:
+		fixed_frame = result["vehicles"][0]["missions"]["waypoints"]["frame"]
+	result["fixedFrame"] = fixed_frame
+	result["settings"] = operator_settings
+	return jsonify(result)
+
 def get_openseamap_tile(layer, z, x, y):
 	"""Serve fixed OpenSeaMap WMS layers as same-origin tiles for the canvas cache."""
 	if layer not in OPENSEAMAP_WMS_LAYERS or not 0 <= z <= 19 or max(x, y) >= (1 << z):
@@ -271,7 +540,8 @@ def configure_ros_node(arguments):
 	import rclpy
 
 	global node, manual_tf, param_base_url, param_port, param_port_rosbridge, param_compression
-	global param_default_widget_config, param_behavior_tree_folder, param_behavior_tree_runs_folder
+	global param_default_widget_config, param_default_operator_settings
+	global param_behavior_tree_folder, param_behavior_tree_runs_folder
 	global param_copy_demo_trees, param_demo_behavior_tree_source
 	global param_allow_shell_commands, param_shell_command_max_timeout_seconds
 
@@ -285,6 +555,7 @@ def configure_ros_node(arguments):
 	node.declare_parameter('base_url', param_base_url)
 	node.declare_parameter('compression', param_compression)
 	node.declare_parameter('default_widget_config', param_default_widget_config)
+	node.declare_parameter('default_operator_settings', param_default_operator_settings)
 	node.declare_parameter('behavior_tree_folder', param_behavior_tree_folder)
 	node.declare_parameter('behavior_tree_runs_folder', param_behavior_tree_runs_folder)
 	node.declare_parameter('copy_demo_trees', param_copy_demo_trees)
@@ -298,6 +569,7 @@ def configure_ros_node(arguments):
 	param_base_url = node.get_parameter('base_url').value
 	param_compression = node.get_parameter('compression').value
 	param_default_widget_config = node.get_parameter('default_widget_config').value
+	param_default_operator_settings = node.get_parameter('default_operator_settings').value
 	param_behavior_tree_folder = os.path.expanduser(node.get_parameter('behavior_tree_folder').value)
 	param_behavior_tree_runs_folder = os.path.expanduser(
 		node.get_parameter('behavior_tree_runs_folder').value)
@@ -604,6 +876,10 @@ def main(args=None):
 		shell_command_max_timeout_seconds=param_shell_command_max_timeout_seconds,
 	)
 	app.add_url_rule(param_base_url + '/', 'index', index)
+	app.add_url_rule(param_base_url + '/operator', 'operator', operator_page)
+	app.add_url_rule(param_base_url + '/api/operator/layout', 'operator_layout', operator_layout)
+	app.add_url_rule(param_base_url + '/api/operator/workspace', 'operator_workspace', operator_workspace,
+	                 methods=['GET', 'POST'])
 	app.add_url_rule(param_base_url + '/templates/files', 'list_template_files', list_template_files)
 	app.add_url_rule(param_base_url + '/assets/robot_model/paths', 'list_robot_model_files', list_robot_model_files)
 	app.add_url_rule(param_base_url + '/ros_launch_params', 'ros_launch_params', list_ros_launch_params)

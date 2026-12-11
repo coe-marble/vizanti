@@ -1,6 +1,8 @@
 const unsavedActivity = new Map();
 const serverSession = document.body.dataset.vehicleActivitySession ?? "";
-const storagePrefix = `vizanti:${base_url}:vehicle-activity`;
+const operator = window.vizantiOperator;
+const storagePrefix = operator ? `vizanti:${base_url}:operator-activity:${operator.settingsFile}`
+	: `vizanti:${base_url}:vehicle-activity`;
 const storageSessionKey = `${storagePrefix}:session`;
 
 try {
@@ -21,10 +23,14 @@ export function getVehicleActivity(vehicleId) {
 	return [];
 }
 
-export function recordVehicleActivity(vehicleId, message) {
+export function recordVehicleActivity(vehicleId, message, metadata = {}) {
 	if (!vehicleId) return;
+	if (operator && !metadata.key) {
+		metadata = { key: "activityUpdate" };
+		message = operator.t(metadata.key);
+	}
 	const history = getVehicleActivity(vehicleId);
-	const entries = [...history.slice(-99), { stamp: new Date().toISOString(), message }];
+	const entries = [...history.slice(-99), { ...metadata, stamp: new Date().toISOString(), message }];
 	unsavedActivity.set(vehicleId, entries);
 	try {
 		// A tab left open across a server restart must not overwrite the new session's history.

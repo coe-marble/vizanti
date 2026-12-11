@@ -2,6 +2,10 @@ const { bindContextAction } = await import(`${base_url}/js/modules/input_gesture
 const { bindMissionMenu, bindMissionPointEditor } = await import(`${base_url}/js/modules/mission_menu.js`);
 const { publishMissionPath, startMissionAction, requestMissionCancellation } =
 	await import(`${base_url}/js/modules/mission_execution.js`);
+const { operatorMissionEndpoint, operatorMissionEditor, bindMissionName } =
+	await import(`${base_url}/js/modules/operator_mission.js`);
+const operator = window.vizantiOperator;
+let editNewOperatorMission = false;
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -25,6 +29,7 @@ let topicEndpointConfigurationEditor;
 let actionEndpointConfigurationEditor;
 let useNavigateThroughPoses = false;
 let activeNavigateThroughPosesAction = null;
+let operatorVehicleId;
 const endpointMessageType = guiMessages.GUI_MESSAGE_TYPE.PATH;
 let status = new Status(
 	document.getElementById("{uniqueID}_icon"),
@@ -36,6 +41,9 @@ let missionReference = null;
 let missionVisible = true;
 let missionMarkers = [];
 let unbindMissionMenu;
+let unregisterSharedMission;
+const lifecycle = new AbortController();
+const eventOptions = { signal: lifecycle.signal };
 let drawProjection;
 let legacyManualTfFrame;
 let mode = "IDLE";
@@ -47,6 +55,13 @@ const icon = document.getElementById("{uniqueID}_icon");
 const dropdown = document.getElementById("{uniqueID}_dropdown");
 
 const buttontext = document.getElementById("{uniqueID}_buttontext");
+const missionName = bindMissionName({
+	id: "{uniqueID}", type: "waypoints",
+	input: document.getElementById("{uniqueID}_mission_name"),
+	label: icon.querySelector(".mission-icon-label"),
+	savedName: settings["{uniqueID}"]?.mission_name,
+	save: saveSettings,
+});
 const margin = document.getElementById("{uniqueID}_margin");
 const startCheckbox = document.getElementById('{uniqueID}_startclosest');
 const navigateThroughPosesCheckbox = document.getElementById(
@@ -80,7 +95,7 @@ zSetButton.addEventListener('click', async ()=>{
 });
 
 deleteButton.addEventListener('click', async ()=>{
-	if(await confirm("Are you sure you want to delete all waypoints?")){
+	if(await confirm(operator ? operator.t("clearWaypointsConfirm") : "Are you sure you want to delete all waypoints?")){
 		points = [];
 		missionReference = null;
 		drawWaypoints();
@@ -229,18 +244,31 @@ function defaultNavigateThroughPosesActionConfiguration() {
 
 if(settings.hasOwnProperty("{uniqueID}")){
 	const loaded_data  = settings["{uniqueID}"];
+	editNewOperatorMission = Boolean(operator && loaded_data.operator_new);
 	topicEndpointConfiguration = loaded_data.topic_endpoint_configuration
 		?? loaded_data.endpoint_configuration
 		?? legacyEndpointConfiguration(loaded_data.topic);
 	actionEndpointConfiguration = loaded_data.navigate_through_poses_endpoint_configuration
 		?? defaultNavigateThroughPosesActionConfiguration();
-	useNavigateThroughPoses = loaded_data.use_navigate_through_poses ?? false;
+	useNavigateThroughPoses = Boolean(operator) || (loaded_data.use_navigate_through_poses ?? false);
+	legacyManualTfFrame = loaded_data.base_link_frame;
+	loadMissionFields(loaded_data);
+}else{
+	topicEndpointConfiguration = legacyEndpointConfiguration("");
+	actionEndpointConfiguration = defaultNavigateThroughPosesActionConfiguration();
+	saveSettings();
+}
+
+function loadMissionFields(loaded_data) {
+	operatorVehicleId = loaded_data.operator_vehicle_id;
 	points = loaded_data.points ?? [];
 	missionReference = loaded_data.mission_georeference ?? null;
 	missionVisible = loaded_data.mission_visible !== false;
 	fixed_frame = loaded_data.fixed_frame ?? tf.fixed_frame;
-	legacyManualTfFrame = loaded_data.base_link_frame;
-
+	if (operator?.vehicles.has(operatorVehicleId)) {
+		if (points.length && !missionReference) missionReference = { frameId: fixed_frame };
+		fixed_frame = operator.vehicles.get(operatorVehicleId).missions.waypoints.frame;
+	}
 	margin.value = loaded_data.margin ?? 0.8;
 	startCheckbox.checked = loaded_data.start_closest;
 
@@ -248,11 +276,6 @@ if(settings.hasOwnProperty("{uniqueID}")){
 		if (points[i].z == null || points[i].z == undefined)
 			points[i].z = 0;
 	}
-
-}else{
-	topicEndpointConfiguration = legacyEndpointConfiguration("");
-	actionEndpointConfiguration = defaultNavigateThroughPosesActionConfiguration();
-	saveSettings();
 }
 
 function saveSettings(){
@@ -264,9 +287,11 @@ function saveSettings(){
 		topic_endpoint_configuration: topicEndpointConfiguration,
 		navigate_through_poses_endpoint_configuration: actionEndpointConfiguration,
 		use_navigate_through_poses: useNavigateThroughPoses,
+		...(operator && { operator_vehicle_id: operatorVehicleId }),
 		fixed_frame: fixed_frame,
 		mission_georeference: missionReference,
 		mission_visible: missionVisible,
+		mission_name: missionName.customName,
 		points: points,
 		start_closest: startCheckbox.checked,
 		margin: margin.value
@@ -297,6 +322,7 @@ function getPublishTopic() {
 }
 
 function getNavigateThroughPosesAction() {
+	if (operator) return operatorMissionEndpoint("waypoints", operatorVehicleId);
 	const configuration = actionEndpointConfigurationEditor
 		? actionEndpointConfigurationEditor.activeConfiguration : null;
 	if (!configuration || !configuration.endpoint) {
@@ -346,7 +372,7 @@ async function sendMessage(pointlist){
 	const projection = getMissionProjection(pointlist.length > 0);
 	pointlist = pointlist.map(point => projection.toFrame(point));
 	if (pointlist.some(point => !point || ![point.x, point.y, point.z].every(Number.isFinite))) {
-		status.setError("Could not project the waypoints into the selected output frame.");
+		status.setError(operator ? { key: "cannotProject" } : "Could not project the waypoints into the selected output frame.");
 		return;
 	}
 
@@ -448,16 +474,17 @@ function navigateThroughPosesGoal(pointlist) {
 async function sendNavigateThroughPoses(pointlist) {
 	const configuration = getNavigateThroughPosesAction();
 	if (!configuration) {
+		if (operator) status.setError({ key: "missingVehicle" });
 		return;
 	}
 	const previousRun = activeNavigateThroughPosesAction;
 	if (previousRun && !await requestMissionCancellation(previousRun)) return;
 	if (activeNavigateThroughPosesAction && activeNavigateThroughPosesAction !== previousRun) return;
 
-	const run = startMissionAction(actionEndpointConfigurationEditor, configuration,
+	const run = startMissionAction(operator ? operatorMissionEditor(operatorVehicleId) : actionEndpointConfigurationEditor, configuration,
 		navigateThroughPosesGoal(pointlist), "Waypoint", (level, message, mission) => {
 			if (activeNavigateThroughPosesAction === mission) status[level](message);
-		});
+		}, operator ? missionName.customName : missionName.displayName, "{uniqueID}");
 	activeNavigateThroughPosesAction = run;
 	void run.finished.then(() => {
 		if (activeNavigateThroughPosesAction === run) activeNavigateThroughPosesAction = null;
@@ -468,7 +495,7 @@ async function sendNavigateThroughPoses(pointlist) {
 
 async function cancelNavigateThroughPoses() {
 	if (activeNavigateThroughPosesAction === null) {
-		status.setOK("No NavigateThroughPoses mission is active.");
+		status.setOK(operator ? { key: "noActiveMission" } : "No NavigateThroughPoses mission is active.");
 		return;
 	}
 
@@ -482,7 +509,7 @@ const view_container = document.getElementById("view_container");
 
 function getStartIndex(projection = getMissionProjection()){
 	const editor = useNavigateThroughPoses ? actionEndpointConfigurationEditor : topicEndpointConfigurationEditor;
-	const robotFrame = editor?.robotFrame;
+	const robotFrame = operator ? operator.vehicles.get(operatorVehicleId)?.frame : editor?.robotFrame;
 	if (!robotFrame) return 0;
 	const robot = projection.fromFrame({ x: 0, y: 0, z: 0 }, robotFrame);
 	if (!robot) return 0;
@@ -511,7 +538,7 @@ function pointToScreen(point){
 
 function screenToPoint(click){
 	const manualFrame = georeferenceModule.localMapFrameId();
-	if (points.length === 0 && !missionReference && manualFrame && fixed_frame !== manualFrame) {
+	if (!operator && points.length === 0 && !missionReference && manualFrame && fixed_frame !== manualFrame) {
 		// A new mission on the manual map can use its ENU frame before ROS sees it.
 		fixed_frame = manualFrame;
 		refreshFrames();
@@ -1045,24 +1072,26 @@ function resizeScreen(){
 	drawWaypoints();
 }
 
-window.addEventListener('resize', resizeScreen);
-window.addEventListener('orientationchange', resizeScreen);
-window.addEventListener("view_changed", drawWaypoints);
+window.addEventListener('resize', resizeScreen, eventOptions);
+window.addEventListener('orientationchange', resizeScreen, eventOptions);
+window.addEventListener("view_changed", drawWaypoints, eventOptions);
 
-window.addEventListener("tf_fixed_frame_changed", drawWaypoints);
-window.addEventListener("map_georeference_changed", drawWaypoints);
+window.addEventListener("tf_fixed_frame_changed", drawWaypoints, eventOptions);
+window.addEventListener("map_georeference_changed", drawWaypoints, eventOptions);
 window.addEventListener("remove_widget", function removeWaypointGeoreference(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
+	if (!event.remote && operator && activeNavigateThroughPosesAction) void cancelNavigateThroughPoses();
 	if (mode !== "IDLE") setMode("IDLE");
 	unbindMissionMenu?.();
-	window.removeEventListener("map_georeference_changed", drawWaypoints);
-	window.removeEventListener("remove_widget", removeWaypointGeoreference);
-});
+	missionName.dispose();
+	unregisterSharedMission?.();
+	lifecycle.abort();
+}, eventOptions);
 window.addEventListener("tf_changed", ()=>{
 	if(missionReference || fixed_frame != tf.fixed_frame){
 		drawWaypoints();
 	}
-});
+}, eventOptions);
 
 function addListeners(){
 	unbindPointEditor ??= bindMissionPointEditor(editPoint, () => setMode("IDLE"));
@@ -1094,6 +1123,7 @@ function removeListeners(){
 
 function setMode(newmode){
 	mode = newmode;
+	operator?.workspace.setMissionEditing("{uniqueID}", mode !== "IDLE");
 
 	switch(mode){
 		case "IDLE":
@@ -1137,8 +1167,8 @@ function handleKeyUp(event) {
 	}
 }
 
-window.addEventListener("keydown", handleKeyDown);
-window.addEventListener("keyup", handleKeyUp);
+window.addEventListener("keydown", handleKeyDown, eventOptions);
+window.addEventListener("keyup", handleKeyUp, eventOptions);
 
 // Topics
 const fixedFrameBox = document.getElementById("{uniqueID}_fixed_frame");
@@ -1156,22 +1186,12 @@ margin.addEventListener("input", (event) =>{
 });
 
 function refreshFrames(){
-	let framelist = "";
 	const frames = new Set(tf.frame_list);
 	const manualFrame = georeferenceModule.localMapFrameId();
 	if (manualFrame) frames.add(manualFrame);
-	for (const key of frames) {
-		framelist += "<option value='"+key+"'>"+key+"</option>"
-	}
-	fixedFrameBox.innerHTML = framelist;
-
-	if(frames.has(fixed_frame)){
-		fixedFrameBox.value = fixed_frame;
-	}else{
-		framelist += "<option value='"+fixed_frame+"'>"+fixed_frame+"</option>"
-		fixedFrameBox.innerHTML = framelist;
-		fixedFrameBox.value = fixed_frame;
-	}
+	frames.add(fixed_frame);
+	fixedFrameBox.replaceChildren(...Array.from(frames, frame => new Option(frame, frame)));
+	fixedFrameBox.value = fixed_frame;
 }
 
 topicEndpointConfigurationEditor = createEndpointConfiguration({
@@ -1182,9 +1202,10 @@ topicEndpointConfigurationEditor = createEndpointConfiguration({
 	configuration: topicEndpointConfiguration,
 	legacyManualTfFrame,
 	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
+	signal: lifecycle.signal,
 	onChange(configuration) {
 		topicEndpointConfiguration = configuration;
-		saveSettings();
+		if (!operator) saveSettings();
 		if (!useNavigateThroughPoses && startCheckbox.checked) drawWaypoints();
 	},
 });
@@ -1196,9 +1217,10 @@ actionEndpointConfigurationEditor = createEndpointConfiguration({
 	configuration: actionEndpointConfiguration,
 	legacyManualTfFrame,
 	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
+	signal: lifecycle.signal,
 	onChange(configuration) {
 		actionEndpointConfiguration = configuration;
-		saveSettings();
+		if (!operator) saveSettings();
 		if (useNavigateThroughPoses && startCheckbox.checked) drawWaypoints();
 	},
 });
@@ -1213,7 +1235,8 @@ refreshFrames();
 function dropdown_visibility(open){
 	icon.setAttribute("aria-expanded", String(open));
 	if(open){
-		drop_visibility.querySelector("span").textContent = missionVisible ? "Hide on map" : "Show on map";
+		drop_visibility.querySelector("span").textContent = operator ? operator.t(missionVisible ? "hide" : "show")
+			: missionVisible ? "Hide on map" : "Show on map";
 		drop_visibility.querySelector("path[visibility]").setAttribute("visibility", missionVisible ? "hidden" : "visible");
 		dropdown.style.display = "block";
 	}else{
@@ -1227,6 +1250,13 @@ function setMissionVisible(visible) {
 	saveSettings();
 	drawWaypoints();
 }
+
+function applyOperatorMissionVisibility(event) {
+	if (event.detail.id !== "{uniqueID}") return;
+	if (!event.detail.visible && mode !== "IDLE") setMode("IDLE");
+	setMissionVisible(event.detail.visible);
+}
+if (operator) window.addEventListener("operator_mission_visibility", applyOperatorMissionVisibility, eventOptions);
 
 document.getElementById("{uniqueID}_focus").addEventListener("click", () => {
 	dropdown_visibility(false);
@@ -1262,6 +1292,12 @@ drop_visibility.addEventListener("click", () => {
 });
 
 drop_start.addEventListener("click", (event) => {
+	if (operator && points.length === 0) {
+		status.setWarn({ key: "drawWaypoints" });
+		dropdown_visibility(false);
+		openModal("{uniqueID}_modal");
+		return;
+	}
 	if(startCheckbox.checked)
 		void sendMessage(points.slice(getStartIndex()))
 	else
@@ -1292,6 +1328,28 @@ function configureMission() {
 	dropdown_visibility(false);
 }
 
+if (operator) {
+	const updateVehicleChoice = operator.bindMission("{uniqueID}", "waypoints", operatorVehicleId, id => {
+		getMissionProjection(points.length > 0);
+		operatorVehicleId = id;
+		fixed_frame = operator.vehicles.get(id).missions.waypoints.frame;
+		refreshFrames();
+		saveSettings();
+		drawWaypoints();
+	});
+	unregisterSharedMission = operator.registerSharedMission("{uniqueID}", data => {
+		loadMissionFields(data);
+		missionName.setName(data.mission_name);
+		updateVehicleChoice(operatorVehicleId);
+		refreshFrames();
+		icon.classList.toggle("mission-hidden", !missionVisible);
+		drawWaypoints();
+	});
+	if (editNewOperatorMission) {
+		setMode("XY");
+		saveSettings();
+	}
+}
 drop_config.addEventListener("click", configureMission);
 bindContextAction(icon, configureMission);
 

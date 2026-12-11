@@ -21,7 +21,9 @@ const labels = document.getElementById(`${widgetId}_labels`);
 const colourMode = document.getElementById(`${widgetId}_colour_mode`);
 const lifecycle = new AbortController();
 const targets = new Map();
+const isLayerVisible = () => window.vizantiOperator?.isLayerVisible(widgetId) !== false;
 const vesselLayer = registerMapVesselLayer({
+	isVisible: isLayerVisible,
 	getVessel(id) {
 		const target = targets.get(id);
 		if (target && performance.now() - target.receivedAt < expirationSeconds * 1000) return target.vessel;
@@ -99,7 +101,7 @@ function pointAhead(report, heading) {
 
 function drawTargets() {
 	ctx.clearRect(0, 0, canvas.width, canvas.height);
-	if (!subscription) {
+	if (!subscription || !isLayerVisible()) {
 		vesselLayer.updateMarkers([]);
 		return;
 	}
@@ -254,6 +256,11 @@ colourMode.addEventListener("change", () => {
 	scheduleDraw();
 }, eventOptions);
 window.addEventListener("resize", resize, eventOptions);
+window.addEventListener("operator_layer_visibility", event => {
+	if (event.detail.id !== widgetId) return;
+	if (!event.detail.visible) vesselLayer.updateMarkers([]);
+	scheduleDraw();
+}, eventOptions);
 for (const event of ["view_changed", "map_georeference_changed", "tf_changed", "tf_fixed_frame_changed"]) {
 	window.addEventListener(event, scheduleDraw, eventOptions);
 }

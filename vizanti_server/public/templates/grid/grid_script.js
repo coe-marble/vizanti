@@ -10,6 +10,7 @@ let Status = StatusModule.Status;
 let endpointService = endpointServiceModule.endpointService;
 let tf = endpointService.getTf();
 let applyRotation = endpointService.applyRotation.bind(endpointService);
+const operator = window.vizantiOperator;
 
 let status = new Status(
 	document.getElementById("{uniqueID}_icon"),
@@ -46,12 +47,13 @@ const frameselector = document.getElementById("{uniqueID}_frame");
 
 if(settings.hasOwnProperty("{uniqueID}")){
 	const loaded_data = settings["{uniqueID}"];
-	grid_size = loaded_data.size;
-	grid_thickness = loaded_data.thickness;
-	grid_colour = loaded_data.colour;
-	grid_colour_sub = loaded_data.colour_sub ?? "#294056";
-	grid_autoscale = loaded_data.autoscale ?? 'Off';
-	grid_subdivisions = loaded_data.subdivisions ?? 1;
+	grid_size = loaded_data.size ?? grid_size;
+	grid_thickness = loaded_data.thickness ?? grid_thickness;
+	grid_colour = loaded_data.colour ?? grid_colour;
+	grid_colour_sub = loaded_data.colour_sub ?? grid_colour_sub;
+	// Older grids with a saved step but no autoscale setting used fixed spacing.
+	grid_autoscale = loaded_data.autoscale ?? (loaded_data.size == null ? grid_autoscale : 'Off');
+	grid_subdivisions = loaded_data.subdivisions ?? (loaded_data.size == null ? grid_subdivisions : 1);
 	grid_frame = loaded_data.frame ?? "";
 	grid_visible = loaded_data.visible ?? true;
 }else{
@@ -212,12 +214,12 @@ function drawGridLines(m, bounds, step, subdivisions) {
 	ctx.stroke();
 }
 
-function drawGridScale(m, wid, hei, distance = grid_size) {
+function drawGridScale(pixelsPerMeter, wid, hei, distance = calculateScale(Math.min(wid, hei) / (7 * pixelsPerMeter))) {
 	const xoffset = wid < hei ? 40 : 100;
 	const yoffset = 40;
 
 	// Pixel length of the labelled distance along the grid's local x axis.
-	const line_length = distance * Math.hypot(m.a, m.b);
+	const line_length = distance * pixelsPerMeter;
 	const xscale_start = parseInt(wid - xoffset - line_length);
 
 	drawScreenLine(xscale_start, hei - yoffset, wid - xoffset, hei - yoffset, grid_colour, 2);
@@ -245,6 +247,7 @@ async function drawGrid() {
 
 	const basis = getGridBasis();
 	if (!basis) {
+		drawGridScale(view.scale, wid, hei);
 		status.setWarn("Transform to frame '" + grid_frame + "' not yet available.");
 		return;
 	}
@@ -252,6 +255,7 @@ async function drawGrid() {
 	// determinant of the projected basis: shrinks with tilt, hits 0 when the plane is edge-on
 	const planarity = basis.ex.x * basis.ey.y - basis.ex.y * basis.ey.x;
 	if (Math.abs(planarity) < MIN_PLANARITY) {
+		drawGridScale(view.scale, wid, hei);
 		status.setWarn("Grid plane is edge-on to the view, not rendering.");
 		return;
 	}
@@ -273,11 +277,10 @@ async function drawGrid() {
 	else if(grid_autoscale === 'Rough')
 		grid_size = calculateScale(visible_meters / 3);
 
-	if (!grid_visible) {
-		const distance = grid_autoscale === 'Off'
-			? calculateScale(Math.min(wid, hei) / (7 * Math.hypot(m.a, m.b)))
-			: grid_size;
-		drawGridScale(m, wid, hei, distance);
+	const scalePixelsPerMeter = Math.hypot(m.a, m.b);
+	const showGridLines = operator?.areGridLinesVisible("{uniqueID}") ?? grid_visible;
+	if (!showGridLines) {
+		drawGridScale(scalePixelsPerMeter, wid, hei, grid_autoscale === 'Off' ? undefined : grid_size);
 		status.setOK("Grid lines hidden.");
 		return;
 	}
@@ -293,6 +296,7 @@ async function drawGrid() {
 
 	if (lineCount() > MAX_LINES) {
 		if (grid_autoscale === 'Off') {
+			drawGridScale(scalePixelsPerMeter, wid, hei);
 			status.setWarn("Too many lines to render, increase step size");
 			return;
 		}
@@ -303,9 +307,7 @@ async function drawGrid() {
 	const bounds = getLocalBounds(m, wid, hei);
 	drawGridLines(m, bounds, grid_size, temp_subdivisions);
 
-	if(grid_autoscale != 'Off'){
-		drawGridScale(m, wid, hei);
-	}
+	drawGridScale(scalePixelsPerMeter, wid, hei, grid_autoscale === 'Off' ? undefined : grid_size);
 
 	status.setOK();
 }
@@ -332,6 +334,11 @@ function resizeScreen(){
 }
 
 window.addEventListener("view_changed", drawGrid);
+if (operator) {
+	window.addEventListener("operator_layer_visibility", event => {
+		if (event.detail.id === "{uniqueID}") drawGrid();
+	});
+}
 window.addEventListener("tf_fixed_frame_changed", drawGrid);
 window.addEventListener("tf_changed", () => {
 	if (grid_frame !== "" && grid_frame !== tf.fixed_frame)

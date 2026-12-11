@@ -1,4 +1,5 @@
 const { bindMapContextAction, isTouchTap } = await import(`${base_url}/js/modules/input_gestures.js`);
+const operator = window.vizantiOperator;
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -64,6 +65,7 @@ const chartControls = [...chartLayerSettings.querySelectorAll("[data-chart-layer
 const chartOptions = Object.fromEntries(chartControls.map(control => [
 	control.dataset.chartLayer, control.type === "checkbox" ? control.checked : control.value,
 ]));
+const defaultChartOptions = { ...chartOptions };
 const harbourLayer = { key: null, points: [], error: "", request: null };
 const wikipediaLayer = { key: null, points: [], error: "", request: null };
 const chartPointHits = [];
@@ -285,12 +287,27 @@ function updateChartLayerSettings() {
 
 for (const control of chartControls) {
 	control.addEventListener("change", () => {
-		chartOptions[control.dataset.chartLayer] = control.type === "checkbox" ? control.checked : control.value;
+		const key = control.dataset.chartLayer;
+		chartOptions[key] = control.type === "checkbox" ? control.checked : control.value;
+		operator?.saveChartLayer("{uniqueID}", key, chartOptions[key]);
 		updateChartLayerSettings();
 		saveSettings();
 		scheduleDraw();
 	});
 }
+
+function applySharedChartLayer(event) {
+	const { id, layer, value } = event.detail;
+	if (id !== "{uniqueID}") return;
+	const control = chartControls.find(input => input.dataset.chartLayer === layer);
+	if (!control) return;
+	const next = value ?? operator.settings[id]?.openseamap_layers?.[layer] ?? defaultChartOptions[layer];
+	if (control.type === "checkbox") control.checked = chartOptions[layer] = next;
+	else control.value = chartOptions[layer] = next;
+	updateChartLayerSettings();
+	scheduleDraw();
+}
+if (operator) window.addEventListener("operator_chart_layer_changed", applySharedChartLayer);
 
 tileServerString.addEventListener('change', function () {
 	const url = this.value.trim();
@@ -414,6 +431,7 @@ if(settings.hasOwnProperty("{uniqueID}")){
 	saveSettings();
 }
 updateChartLayerSettings();
+operator?.mountChartLayers(chartLayerSettings);
 
 function saveSettings(){
 	settings["{uniqueID}"] = {
@@ -458,6 +476,7 @@ function manualFrameKey({ frameId, latitude, longitude, altitude }) {
 }
 
 async function publishManualFrame() {
+	if (window.vizantiOperator) return;
 	if (!useManualFix || !map_fix || map_fix.frameId === "earth") return;
 	const key = manualFrameKey(map_fix);
 	if (confirmedManualFrame !== key || manualFrameRequestKey === key) return;
@@ -791,7 +810,7 @@ function drawChartCompass() {
 	ctx.font = "bold 10px sans-serif";
 	ctx.textAlign = "center";
 	ctx.textBaseline = "middle";
-	ctx.fillText("N", x + northX * 19, y + northY * 19);
+	ctx.fillText(operator ? operator.t("north") : "N", x + northX * 19, y + northY * 19);
 	ctx.restore();
 }
 
@@ -843,7 +862,7 @@ function drawChartDetails(bounds) {
 	if (chartOptions.harbours) {
 		requestChartPoints(harbourLayer, "world", chartModule.getHarbours);
 		drawChartPoints(harbourLayer.points, bounds, "⚓", "#17658b");
-		if (harbourLayer.error) messages.push("Harbours unavailable");
+		if (harbourLayer.error) messages.push(operator ? operator.t("harboursUnavailable") : "Harbours unavailable");
 	}
 	if (chartOptions.wikipedia && zoomLevel >= 12) {
 		const center = Navsat.coordToTile((bounds.west + bounds.east) / 2, (bounds.south + bounds.north) / 2, 12);
@@ -852,9 +871,9 @@ function drawChartDetails(bounds) {
 		requestChartPoints(wikipediaLayer, `${tileX}/${center.y}`,
 			signal => chartModule.getWikipediaPlaces(location, signal));
 		drawChartPoints(wikipediaLayer.points, bounds, "W", "#343b50");
-		if (wikipediaLayer.error) messages.push("Wikipedia places unavailable");
+		if (wikipediaLayer.error) messages.push(operator ? operator.t("wikipediaUnavailable") : "Wikipedia places unavailable");
 	} else if (chartOptions.wikipedia) {
-		messages.push("Zoom in to see Wikipedia places");
+		messages.push(operator ? operator.t("wikipediaZoom") : "Zoom in to see Wikipedia places");
 	}
 	if (chartOptions.compass) drawChartCompass();
 	chartLayerStatus.hidden = messages.length === 0;
@@ -873,7 +892,8 @@ async function drawTiles(){
 	ctx.globalAlpha = 1.0;
 	ctx.imageSmoothingEnabled = smoothingCheckbox.checked;
 
-	if (!canvas.isConnected || !map_fix || !refreshMapFixFrame()) {
+	if (!canvas.isConnected || operator?.isLayerVisible("{uniqueID}") === false ||
+		!map_fix || !refreshMapFixFrame()) {
 		updateTileRequests(new Map());
 		return;
 	}
@@ -1205,7 +1225,7 @@ function showChartDetails(event, title, { fields = [], message, source } = {}) {
 		if (value == null || value === "") continue;
 		const term = document.createElement("dt");
 		const description = document.createElement("dd");
-		term.textContent = label;
+		term.textContent = operator?.t(label.toLowerCase()) || label;
 		description.textContent = value;
 		details.append(term, description);
 	}
@@ -1213,7 +1233,7 @@ function showChartDetails(event, title, { fields = [], message, source } = {}) {
 	if (source) {
 		const link = document.createElement("a");
 		const [label, url] = source;
-		link.textContent = label;
+		link.textContent = operator ? operator.t("chartSource") : label;
 		link.href = url;
 		link.target = "_blank";
 		link.rel = "noopener noreferrer";
@@ -1230,11 +1250,14 @@ function showChartFeature(event, feature) {
 		["Coordinates", `${feature.latitude.toFixed(5)}, ${feature.longitude.toFixed(5)}`],
 		...(feature.fields ?? []),
 	];
-	const title = feature.name || feature.type[0].toUpperCase() + feature.type.slice(1);
-	showChartDetails(event, title, { fields, source: feature.source });
+	const title = feature.name || (operator ? operator.t(feature.type.toLowerCase()) || operator.t("chartFeature") :
+		feature.type[0].toUpperCase() + feature.type.slice(1));
+	showChartDetails(event, title, { fields: operator ? fields.filter(([key]) => operator.t(key.toLowerCase())) : fields,
+		source: feature.source });
 }
 
 async function inspectChart(event) {
+	if (operator?.isLayerVisible("{uniqueID}") === false) return;
 	if (!isOpenSeaMap() || !view.input_movement || Number(opacitySlider.value) === 0) return;
 	closeChartDetails();
 	const rect = canvas.getBoundingClientRect();
@@ -1259,7 +1282,7 @@ async function inspectChart(event) {
 	const source = ["View this point on OpenStreetMap",
 		`https://www.openstreetmap.org/?${coordinates}#map=18/${latitude}/${longitude}`];
 	const fields = [["Coordinates", `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`]];
-	showChartDetails(event, "Seamark", { fields, source });
+	showChartDetails(event, operator ? operator.t("seamark") : "Seamark", { fields, source });
 	try {
 		// The click has already hit a visible symbol. Its raster position can
 		// differ from the vector record, especially when zoomed in.
@@ -1275,7 +1298,9 @@ async function inspectChart(event) {
 	} catch (error) {
 		if (request.signal.aborted) return;
 		console.warn("Could not load seamark details", error);
-		showChartDetails(event, "Seamark", { fields, source, message: "Chart details could not be loaded." });
+		showChartDetails(event, operator ? operator.t("seamark") : "Seamark", {
+			fields, source, message: operator ? operator.t("couldNotLoadChart") : "Chart details could not be loaded.",
+		});
 	} finally {
 		if (chartDetailsRequest === request) chartDetailsRequest = undefined;
 	}
@@ -1532,7 +1557,7 @@ function initialize(){
 }
 
 
-const unbindMapContext = bindMapContextAction(canvas, event => {
+const unbindMapContext = window.vizantiOperator ? () => {} : bindMapContextAction(canvas, event => {
 	closeChartDetails();
 	gotoClickPosition = { x: event.clientX, y: event.clientY };
 	updateGotoPointAvailability();
@@ -1788,6 +1813,12 @@ georeferenceModule.registerMapGeoreference("{uniqueID}", () => {
 });
 window.addEventListener("rosbridge_change", publishManualFrame);
 window.addEventListener("vehicle_stop_requested", cancelPendingVehicleGoto);
+function applyOperatorLayerVisibility(event) {
+	if (event.detail.id !== "{uniqueID}") return;
+	closeChartDetails();
+	scheduleDraw();
+}
+if (operator) window.addEventListener("operator_layer_visibility", applyOperatorLayerVisibility);
 window.addEventListener("remove_widget", function removeGeoreference(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
 	closeContextMenu();
@@ -1796,6 +1827,8 @@ window.addEventListener("remove_widget", function removeGeoreference(event) {
 	updateTileRequests(new Map());
 	window.removeEventListener("rosbridge_change", publishManualFrame);
 	window.removeEventListener("vehicle_stop_requested", cancelPendingVehicleGoto);
+	window.removeEventListener("operator_layer_visibility", applyOperatorLayerVisibility);
+	window.removeEventListener("operator_chart_layer_changed", applySharedChartLayer);
 	document.removeEventListener("pointerdown", dismissContextMenu, true);
 	document.removeEventListener("keydown", dismissContextMenu);
 	document.removeEventListener("pointerdown", dismissChartDetails, true);
@@ -1810,6 +1843,10 @@ function resizeScreen(){
 }
 
 window.addEventListener("navsat_tilecache_updated", scheduleDraw);
+if (operator) window.addEventListener("operator_language_changed", () => {
+	closeChartDetails();
+	scheduleDraw();
+});
 window.addEventListener("tf_fixed_frame_changed", () => {
 	refreshMapFixFrame();
 	scheduleDraw();

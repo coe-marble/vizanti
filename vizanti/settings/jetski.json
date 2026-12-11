@@ -1,0 +1,59 @@
+{
+  "navbar": [
+    { "type": "satelite", "id": "jetski_chart" },
+    { "type": "grid", "id": "grid_default" },
+    { "type": "robotmodel", "id": "jetski" },
+    { "type": "path", "id": "jetski_plan" }
+  ],
+  "jetski_chart": {
+    "server_url": "https://t1.openseamap.org/seamark/{z}/{x}/{y}.png",
+    "openseamap_layers": { "seamarks": true },
+    "opacity": 1,
+    "endpoint_configuration": {
+      "mode": "manual",
+      "manualAdapterConfiguration": { "adapterId": "ros2", "values": { "namespace": "jetski" } },
+      "endpointConfiguration": {
+        "endpointMode": "manual",
+        "manualEndpointId": "/jetski/fix",
+        "outputMessageId": "sensor_msgs/msg/NavSatFix"
+      }
+    }
+  },
+  "grid_default": {
+    "size": 1,
+    "thickness": 1,
+    "colour": "#3e556a",
+    "colour_sub": "#294056",
+    "autoscale": "Coarse",
+    "subdivisions": 2,
+    "frame": "",
+    "visible": true
+  },
+  "jetski": {
+    "robotName": "Jetski",
+    "frame": "jetski/base_link",
+    "sprite": "Black Arrow Jetski",
+    "adapter_configuration": {
+      "adapterId": "ros2",
+      "values": {
+        "namespace": "jetski",
+        "tfFrame": "jetski/base_link"
+      }
+    }
+  },
+  "jetski_plan": {
+    "endpoint_configuration": {
+      "mode": "manual",
+      "manualAdapterConfiguration": { "adapterId": "ros2", "values": { "namespace": "jetski" } },
+      "endpointConfiguration": {
+        "endpointMode": "manual",
+        "manualEndpointId": "/jetski/plan",
+        "outputMessageId": "nav_msgs/msg/Path"
+      }
+    }
+  },
+  "view": {
+    "center": { "x": 0, "y": 0 },
+    "scale": 1.6
+  }
+}

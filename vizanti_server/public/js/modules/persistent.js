@@ -1,5 +1,47 @@
-const defaultConfigModule = await import(`${base_url}/default_widget_config`);
-const default_config = defaultConfigModule.default;
+import { operatorProfile } from "./operator_workspace.js";
+
+const operator = typeof window === "undefined" ? undefined : window.vizantiOperator;
+const default_config = operator ? JSON.stringify(operator.settings) :
+	(await import(`${base_url}/default_widget_config`)).default;
+const storageKey = operator ? `vizanti:${base_url}:operator-view:${operator.settingsFile}` : "settings";
+const legacyStorageKey = operator && `vizanti:${base_url}:operator-missions:${operator.settingsFile}`;
+
+function restoreOperatorSettings(personal) {
+	const profile = structuredClone(operator.settings);
+	const stored = operatorProfile(operator.workspace.entries);
+	const navbar = Array.isArray(stored?.navbar) ? stored.navbar : [];
+	const missions = navbar.filter(widget => widget &&
+		(widget.type === "waypoints" || widget.type === "survey") && /^operator_mission_\d+$/.test(widget.id));
+	for (const { id, type } of missions) {
+		profile.navbar.push({ id, type });
+		profile[id] = stored[id] ?? {};
+	}
+	profile.operatorVehicleId = personal?.operatorVehicleId;
+	profile.operatorTargetRadius = stored?.operatorTargetRadius;
+	profile.operatorHiddenLayers = Array.isArray(stored?.operatorHiddenLayers)
+		? stored.operatorHiddenLayers.filter(id => typeof id === "string") : [];
+	profile.operatorGridLines = Object.fromEntries(profile.navbar
+		.filter(({ id, type }) => type === "grid" && typeof stored?.operatorGridLines?.[id] === "boolean")
+		.map(({ id }) => [id, stored.operatorGridLines[id]]));
+	profile.operatorChartLayers = Object.fromEntries(profile.navbar.filter(widget => widget.type === "satelite")
+		.map(({ id }) => [id, stored?.operatorChartLayers?.[id] ?? {}]));
+	for (const [id, layers] of Object.entries(profile.operatorChartLayers)) {
+		profile[id].openseamap_layers = { ...profile[id].openseamap_layers, ...layers };
+	}
+	if (personal?.view) profile.view = personal.view;
+	return profile;
+}
+
+function writeSettings(settings) {
+	if (!operator) {
+		localStorage.setItem(storageKey, JSON.stringify(settings));
+		return;
+	}
+	try {
+		localStorage.setItem(storageKey, JSON.stringify({ view: settings.view, operatorVehicleId: settings.operatorVehicleId }));
+	} catch { /* Optional personal preferences. */ }
+	operator.saveWorkspace?.();
+}
 
 export function saveJsonToFile(data, filename) {
 	const jsonData = JSON.stringify(data, null, 2);
@@ -17,8 +59,14 @@ export function saveJsonToFile(data, filename) {
 export class Settings {
 
 	constructor() {
-		if (localStorage.hasOwnProperty("settings")) {
-			this.fromJSON(localStorage.getItem("settings"));
+		if (operator) {
+			let personal;
+			try {
+				personal = JSON.parse(localStorage.getItem(storageKey) ?? localStorage.getItem(legacyStorageKey));
+			} catch { /* Optional personal preferences. */ }
+			this.fromJSON(JSON.stringify(restoreOperatorSettings(personal)));
+		} else if (localStorage.hasOwnProperty(storageKey)) {
+			this.fromJSON(localStorage.getItem(storageKey));
 		} else {
 			this.fromJSON(default_config);
 		}
@@ -54,7 +102,7 @@ export class Settings {
 
 	save() {
 		if (!this._saveTimeout) {
-			localStorage.setItem("settings", JSON.stringify(this));
+			writeSettings(this);
 			this._saveTimeout = setTimeout(() => {
 				this._saveTimeout = null;
 
@@ -74,7 +122,7 @@ export class Settings {
 			this._saveTimeout = null;
 		}
 		this._savePending = false;
-		localStorage.setItem("settings", JSON.stringify(this));
+		writeSettings(this);
 	}
 }
 

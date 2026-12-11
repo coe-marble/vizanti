@@ -31,7 +31,7 @@
 	--vizanti-panel-radius: 10px;
 	--vizanti-section-radius: 6px;
 	--vizanti-control-radius: 4px;
-	--vizanti-toolbar-slide: 180ms cubic-bezier(0.25, 0.7, 0.35, 1);
+	--vizanti-toolbar-slide: 130ms cubic-bezier(0.25, 0.7, 0.35, 1);
 }
 
 html, body {
@@ -95,6 +95,21 @@ object {
 .icon-label {
 	display:block;
 	text-align:center;
+}
+
+.icon.mission-icon {
+	margin-bottom: 24px;
+}
+
+.mission-icon-label {
+	position: absolute;
+	top: calc(100% + 3px);
+	inset-inline: -5px;
+	font-size: .75rem;
+	line-height: 1rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .icon-text {
@@ -265,10 +280,11 @@ object {
 
 #icon_bar_controls {
 	position: fixed;
-	top: var(--vizanti-plugin-bar-height, 100px);
+	top: 0;
 	inset-inline: 0;
 	z-index: 11;
-	transition: top var(--vizanti-toolbar-slide);
+	transform: translateY(var(--vizanti-plugin-bar-height, 100px));
+	transition: transform var(--vizanti-toolbar-slide);
 }
 
 #icon_bar_control_strip {

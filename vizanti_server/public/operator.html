@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+	<title>Vizanti Operator</title>
+	<link rel="icon" href="{{ url_for('serve_static', path='assets/icon/32.png') }}">
+	<link rel="stylesheet" href="{{ url_for('serve_static', path='css/style.css') }}">
+	<link rel="stylesheet" href="{{ url_for('serve_static', path='css/widgets.css') }}">
+	<link rel="stylesheet" href="{{ url_for('serve_static', path='css/operator.css') }}">
+</head>
+<body class="noselect operator-shell" data-vehicle-activity-session="{{ vehicle_activity_session }}">
+	<header id="operator-header" data-preserve-vehicle-selection>
+		<div id="operator-mission-controls" hidden>
+			<button id="operator-add-mission" type="button" data-i18n="addMission" aria-controls="operator-mission-menu" aria-expanded="false" disabled></button>
+			<div id="operator-mission-menu" hidden>
+				<button id="operator-add-waypoints" type="button" data-i18n="waypoints"></button>
+				<button id="operator-add-survey" type="button" data-i18n="survey"></button>
+			</div>
+		</div>
+		<strong data-i18n="operatorTitle">Vizanti Operator</strong>
+		<button id="operator-options-button" type="button" data-i18n="options" aria-haspopup="dialog" aria-controls="operator-options"></button>
+		<p id="operator-page-status" role="status"></p>
+	</header>
+
+	<dialog id="operator-options" aria-labelledby="operator-options-title" data-preserve-vehicle-selection>
+		<h2 id="operator-options-title" data-i18n="options"></h2>
+		<div class="operator-mission-options">
+			<label id="settings-control" hidden><span data-i18n="settingsFile"></span><select id="operator-settings"></select></label>
+			<label><span data-i18n="language"></span>
+				<select id="operator-language">
+					<option value="en" lang="en">English</option>
+					<option value="hr" lang="hr">Hrvatski</option>
+				</select>
+			</label>
+			<label id="operator-radius-control" hidden><span data-i18n="targetRadius"></span><input id="operator-target-radius" type="number" min="0" step="any"></label>
+		</div>
+		<section id="operator-map-visibility" aria-labelledby="operator-map-visibility-title" hidden>
+			<h3 id="operator-map-visibility-title" data-i18n="mapVisibility"></h3>
+			<div id="operator-visible-layers"></div>
+			<div id="operator-chart-layers"></div>
+		</section>
+		<form method="dialog"><button data-i18n="close"></button></form>
+	</dialog>
+
+	<div id="icon_bar" hidden><div id="icon_container"></div></div>
+	<div id="view_container" class="noselect"></div>
+	<div id="modal_container" class="noselect"></div>
+	<div id="script_container"></div>
+
+	<script>const base_url = {{ base_url | tojson }};</script>
+	<script src="{{ url_for('serve_static', path='js/lib/quaternion.min.js') }}"></script>
+	<script src="{{ url_for('serve_static', path='js/setup.js') }}"></script>
+	<script type="module" src="{{ url_for('serve_static', path='js/operator.js') }}"></script>
+</body>
+</html>

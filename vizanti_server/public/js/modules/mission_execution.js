@@ -36,20 +36,33 @@ export function publishMissionPath(editor, configuration, path, label) {
 	}
 }
 
-export function startMissionAction(editor, configuration, goal, label, onStatus) {
+export function startMissionAction(editor, configuration, goal, label, onStatus, name = "", missionId) {
 	const run = {
 		vehicleId: missionVehicleId(editor, configuration),
 		label,
+		name,
+		missionId,
 		onStatus,
 		cancelRequested: false,
 		cancelSent: false,
 	};
 	activeActions.add(run);
+	window.vizantiOperator?.workspace.setNavigationActive(run, true);
 	run.finished = Promise.resolve().then(() => executeMissionAction(run, configuration, goal));
 	return run;
 }
 
-function report(run, level, message) {
+function report(run, level, message, key, count) {
+	const operator = window.vizantiOperator;
+	if (operator) {
+		const missionKey = run.label === "Survey" ? "survey" : "waypoints";
+		const mission = run.name || (run.missionId ? operator.defaultMissionName(missionKey, run.missionId) : operator.t(missionKey));
+		const parameters = { missionKey, missionName: run.name, missionId: run.missionId, mission, count };
+		recordVehicleActivity(run.vehicleId, operator.t(key, parameters), { key, parameters });
+		run.onStatus(level, { key, parameters }, run);
+		return;
+	}
+	if (run.name) message = `${run.name} · ${message}`;
 	recordVehicleActivity(run.vehicleId, message);
 	run.onStatus(level, message, run);
 }
@@ -58,10 +71,11 @@ async function executeMissionAction(run, configuration, goal) {
 	let previousRemaining;
 	try {
 		if (run.cancelRequested) {
-			report(run, "setOK", `${run.label} mission cancelled before submission.`);
+			report(run, "setOK", `${run.label} mission cancelled before submission.`, "missionCancelled");
 			return;
 		}
-		report(run, "setWarn", `Sending ${run.label.toLowerCase()} mission (${goal.poses.goals.length} poses)…`);
+		report(run, "setWarn", `Sending ${run.label.toLowerCase()} mission (${goal.poses.goals.length} poses)…`,
+			"missionSending", goal.poses.goals.length);
 		run.action = await endpointService.runAction(configuration, goal, {
 			requireConnected: true,
 			onGoalAccepted() {
@@ -70,36 +84,37 @@ async function executeMissionAction(run, configuration, goal) {
 					run.cancelSent = false;
 					void requestMissionCancellation(run);
 				} else {
-					report(run, "setOK", `${run.label} mission accepted.`);
+					report(run, "setOK", `${run.label} mission accepted.`, "missionAccepted");
 				}
 			},
 			onFeedback({ number_of_poses_remaining: remaining }) {
 				if (run.cancelRequested || !Number.isInteger(remaining) || remaining < 0 ||
 					remaining === previousRemaining) return;
 				previousRemaining = remaining;
-				report(run, "setOK", `${run.label} mission in progress (${remaining} poses remaining).`);
+				report(run, "setOK", `${run.label} mission in progress (${remaining} poses remaining).`, "missionProgress", remaining);
 			},
 		});
 		if (run.cancelRequested) void requestMissionCancellation(run);
 		const outcome = await run.action.result;
 		if (outcome.status === 4 && !outcome.result?.error_code) {
-			report(run, "setOK", `${run.label} mission completed.`);
+			report(run, "setOK", `${run.label} mission completed.`, "missionCompleted");
 		} else if (outcome.status === 5) {
-			report(run, "setOK", `${run.label} mission cancelled.`);
+			report(run, "setOK", `${run.label} mission cancelled.`, "missionCancelled");
 		} else {
 			const detail = outcome.result?.error_msg || `action status ${outcome.status}`;
-			report(run, "setError", `${run.label} mission failed: ${detail}`);
+			report(run, "setError", `${run.label} mission failed: ${detail}`, "missionFailed");
 		}
 	} catch (error) {
-		report(run, "setError", `${run.label} mission failed: ${error.message}`);
+		report(run, "setError", `${run.label} mission failed: ${error.message}`, "missionFailed");
 	} finally {
 		activeActions.delete(run);
+		window.vizantiOperator?.workspace.setNavigationActive(run, false);
 	}
 }
 
 export async function requestMissionCancellation(run) {
 	if (!activeActions.has(run)) return true;
-	if (!run.cancelRequested) report(run, "setWarn", `Cancelling ${run.label.toLowerCase()} mission…`);
+	if (!run.cancelRequested) report(run, "setWarn", `Cancelling ${run.label.toLowerCase()} mission…`, "missionCancelling");
 	run.cancelRequested = true;
 	if (!run.action || run.cancelSent) return true;
 	run.cancelSent = true;
@@ -109,7 +124,7 @@ export async function requestMissionCancellation(run) {
 	} catch (error) {
 		run.cancelSent = false;
 		run.cancelRequested = false;
-		report(run, "setError", `Could not cancel ${run.label.toLowerCase()} mission: ${error.message}`);
+		report(run, "setError", `Could not cancel ${run.label.toLowerCase()} mission: ${error.message}`, "missionCancelFailed");
 		return false;
 	}
 }

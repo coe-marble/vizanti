@@ -2,6 +2,10 @@ const { bindContextAction } = await import(`${base_url}/js/modules/input_gesture
 const { bindMissionMenu, bindMissionPointEditor } = await import(`${base_url}/js/modules/mission_menu.js`);
 const { publishMissionPath, startMissionAction, requestMissionCancellation } =
 	await import(`${base_url}/js/modules/mission_execution.js`);
+const { operatorMissionEndpoint, operatorMissionEditor, bindMissionName } =
+	await import(`${base_url}/js/modules/operator_mission.js`);
+const operator = window.vizantiOperator;
+let editNewOperatorMission = false;
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -25,6 +29,7 @@ const navigationActionType = "nav2_msgs/action/NavigateThroughPoses";
 let navigationConfiguration = defaultNavigationConfiguration();
 let navigationEditor;
 let activeNavigation = null;
+let operatorVehicleId;
 let navigationStatus = null;
 const endpointMessageType = guiMessages.GUI_MESSAGE_TYPE.PATH;
 let status = new Status(
@@ -37,6 +42,9 @@ let missionReference = null;
 let missionVisible = true;
 let missionMarkers = [];
 let unbindMissionMenu;
+let unregisterSharedMission;
+const lifecycle = new AbortController();
+const eventOptions = { signal: lifecycle.signal };
 let drawProjection;
 let legacyManualTfFrame;
 let seq = 0;
@@ -67,6 +75,13 @@ const icon_bar = document.getElementById("icon_bar");
 const icon = document.getElementById("{uniqueID}_icon");
 const dropdown = document.getElementById("{uniqueID}_dropdown");
 const buttontext = document.getElementById("{uniqueID}_buttontext");
+const missionName = bindMissionName({
+	id: "{uniqueID}", type: "survey",
+	input: document.getElementById("{uniqueID}_mission_name"),
+	label: icon.querySelector(".mission-icon-label"),
+	savedName: settings["{uniqueID}"]?.mission_name,
+	save: saveSettings,
+});
 
 const spacingBox = document.getElementById("{uniqueID}_spacing");
 const angleBox = document.getElementById("{uniqueID}_angle");
@@ -94,7 +109,7 @@ zSetButton.addEventListener('click', async ()=>{
 });
 
 deleteButton.addEventListener('click', async ()=>{
-	if(await confirm("Are you sure you want to delete the survey polygon?")){
+	if(await confirm(operator ? operator.t("clearSurveyConfirm") : "Are you sure you want to delete the survey polygon?")){
 		polygon = [];
 		start_marker = null;
 		end_marker = null;
@@ -135,21 +150,30 @@ function defaultNavigationConfiguration(previousConfiguration) {
 
 if(settings.hasOwnProperty("{uniqueID}")){
 	const loaded_data = settings["{uniqueID}"];
+	editNewOperatorMission = Boolean(operator && loaded_data.operator_new);
 	endpointConfiguration = loaded_data.endpoint_configuration || null;
 	navigationConfiguration = loaded_data.navigate_through_poses_endpoint_configuration
 		?? defaultNavigationConfiguration(loaded_data.follow_path_endpoint_configuration);
-	navigationCheckbox.checked = loaded_data.use_navigate_through_poses ?? loaded_data.use_follow_path ?? false;
+	navigationCheckbox.checked = Boolean(operator) || (loaded_data.use_navigate_through_poses ?? loaded_data.use_follow_path ?? false);
+	legacyManualTfFrame = loaded_data.base_link_frame;
+	loadMissionFields(loaded_data);
+}else{
+	saveSettings();
+}
+
+function loadMissionFields(loaded_data) {
+	operatorVehicleId = loaded_data.operator_vehicle_id;
 	polygon = loaded_data.polygon ?? [];
 	missionReference = loaded_data.mission_georeference ?? null;
 	missionVisible = loaded_data.mission_visible !== false;
 	// Older layouts did not distinguish placed endpoints from automatically generated markers.
-	if (loaded_data.survey_endpoints_explicit === true) {
-		start_marker = loaded_data.start_marker ?? null;
-		end_marker = loaded_data.end_marker ?? null;
-	}
+	start_marker = loaded_data.survey_endpoints_explicit === true ? loaded_data.start_marker ?? null : null;
+	end_marker = loaded_data.survey_endpoints_explicit === true ? loaded_data.end_marker ?? null : null;
 	fixed_frame = loaded_data.fixed_frame ?? tf.fixed_frame;
-	legacyManualTfFrame = loaded_data.base_link_frame;
-
+	if (operator?.vehicles.has(operatorVehicleId)) {
+		if (polygon.length && !missionReference) missionReference = { frameId: fixed_frame };
+		fixed_frame = operator.vehicles.get(operatorVehicleId).missions.survey.frame;
+	}
 	spacingBox.value = loaded_data.spacing ?? 1.0;
 	angleBox.value = loaded_data.angle ?? 0;
 	turnaroundBox.value = loaded_data.turnaround ?? 1.0;
@@ -163,8 +187,6 @@ if(settings.hasOwnProperty("{uniqueID}")){
 	}
 
 	last_vertex_count = polygon.length;
-}else{
-	saveSettings();
 }
 
 function saveSettings(){
@@ -173,9 +195,11 @@ function saveSettings(){
 		endpoint_configuration: endpointConfiguration,
 		navigate_through_poses_endpoint_configuration: navigationConfiguration,
 		use_navigate_through_poses: navigationCheckbox.checked,
+		...(operator && { operator_vehicle_id: operatorVehicleId }),
 		fixed_frame: fixed_frame,
 		mission_georeference: missionReference,
 		mission_visible: missionVisible,
+		mission_name: missionName.customName,
 		polygon: polygon,
 		survey_endpoints_explicit: true,
 		start_marker: start_marker,
@@ -338,7 +362,7 @@ function countAllTransects(poly, angleRad, spacing){
 }
 
 
-function requestSurvey(){
+function requestSurvey(captureReference = true){
 	const revision = ++survey_seq;
 	if (polygon.length < 3 || survey_worker_failed) {
 		survey_points = [];
@@ -349,9 +373,9 @@ function requestSurvey(){
 	}
 
 	const editor = navigationCheckbox.checked ? navigationEditor : endpointConfigurationEditor;
-	const robotFrame = editor?.robotFrame;
+	const robotFrame = operator ? operator.vehicles.get(operatorVehicleId)?.frame : editor?.robotFrame;
 	const startHint = !start_marker && robotFrame
-		? getMissionProjection(true).fromFrame({ x: 0, y: 0, z: 0 }, robotFrame) : null;
+		? getMissionProjection(captureReference).fromFrame({ x: 0, y: 0, z: 0 }, robotFrame) : null;
 	survey_pending = {
 		seq: revision,
 		polygon: polygon,
@@ -465,20 +489,20 @@ function setNavigationStatus(level, message) {
 }
 
 async function sendNavigateThroughPoses(path) {
-	const configuration = navigationEditor.activeConfiguration;
+	const configuration = operator ? operatorMissionEndpoint("survey", operatorVehicleId) : navigationEditor.activeConfiguration;
 	if (configuration?.endpoint?.actionType !== navigationActionType) {
-		setNavigationStatus("setError", "Configure a NavigateThroughPoses endpoint first.");
+		setNavigationStatus("setError", operator ? { key: "missingVehicle" } : "Configure a NavigateThroughPoses endpoint first.");
 		return;
 	}
 
 	const header = { frame_id: path.frameId, stamp: path.stamp };
-	const run = startMissionAction(navigationEditor, configuration, {
+	const run = startMissionAction(operator ? operatorMissionEditor(operatorVehicleId) : navigationEditor, configuration, {
 		poses: {
 			header,
 			goals: path.poses.map(({ position, orientation }) => ({ header, pose: { position, orientation } })),
 		},
 		behavior_tree: "",
-	}, "Survey", setNavigationStatus);
+	}, "Survey", setNavigationStatus, operator ? missionName.customName : missionName.displayName, "{uniqueID}");
 	activeNavigation = run;
 	await run.finished;
 	if (activeNavigation === run) activeNavigation = null;
@@ -486,7 +510,7 @@ async function sendNavigateThroughPoses(path) {
 
 async function cancelNavigation() {
 	if (!activeNavigation) {
-		setNavigationStatus("setOK", "No survey mission is active.");
+		setNavigationStatus("setOK", operator ? { key: "noActiveMission" } : "No survey mission is active.");
 		return;
 	}
 	await requestMissionCancellation(activeNavigation);
@@ -532,7 +556,7 @@ function pointToScreen(point){
 
 function screenToPoint(click){
 	const manualFrame = georeferenceModule.localMapFrameId();
-	if (polygon.length === 0 && !missionReference && manualFrame && fixed_frame !== manualFrame) {
+	if (!operator && polygon.length === 0 && !missionReference && manualFrame && fixed_frame !== manualFrame) {
 		// A new mission on the manual map can use its ENU frame before ROS sees it.
 		fixed_frame = manualFrame;
 		refreshFrames();
@@ -772,9 +796,9 @@ function drawSurvey(){
 
 	if((survey_busy || survey_pending) && polygon.length >= 3){
 		drawHourglass(polygonCentroid(viewPoly));
-		status.setWarn("Generating path...");
+		status.setWarn(operator ? { key: "waitingSurvey" } : "Generating path...");
 	}else if(survey_error){
-		status.setError(survey_error);
+		status.setError(operator ? { key: "invalidSurvey" } : survey_error);
 	}else if(navigationStatus){
 		status[navigationStatus.level](navigationStatus.message);
 	}else{
@@ -976,26 +1000,27 @@ function resizeScreen(){
 	drawSurvey();
 }
 
-window.addEventListener('resize', resizeScreen);
-window.addEventListener('orientationchange', resizeScreen);
-window.addEventListener("view_changed", drawSurvey);
+window.addEventListener('resize', resizeScreen, eventOptions);
+window.addEventListener('orientationchange', resizeScreen, eventOptions);
+window.addEventListener("view_changed", drawSurvey, eventOptions);
 
-window.addEventListener("tf_fixed_frame_changed", drawSurvey);
-window.addEventListener("map_georeference_changed", drawSurvey);
+window.addEventListener("tf_fixed_frame_changed", drawSurvey, eventOptions);
+window.addEventListener("map_georeference_changed", drawSurvey, eventOptions);
 window.addEventListener("remove_widget", function removeSurvey(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
-	if (activeNavigation) void cancelNavigation();
+	if (!event.remote && activeNavigation) void cancelNavigation();
 	if (mode !== "IDLE") setMode("IDLE");
 	unbindMissionMenu?.();
+	missionName.dispose();
+	unregisterSharedMission?.();
 	worker_thread.terminate();
-	window.removeEventListener("map_georeference_changed", drawSurvey);
-	window.removeEventListener("remove_widget", removeSurvey);
-});
+	lifecycle.abort();
+}, eventOptions);
 window.addEventListener("tf_changed", ()=>{
 	if(missionReference || fixed_frame != tf.fixed_frame){
 		drawSurvey();
 	}
-});
+}, eventOptions);
 
 function addListeners(){
 	unbindPointEditor ??= bindMissionPointEditor(editPoint, () => setMode("IDLE"));
@@ -1027,6 +1052,7 @@ function removeListeners(){
 
 function setMode(newmode){
 	mode = newmode;
+	operator?.workspace.setMissionEditing("{uniqueID}", mode !== "IDLE");
 
 	switch(mode){
 		case "IDLE":
@@ -1070,8 +1096,8 @@ function handleKeyUp(event) {
 	}
 }
 
-window.addEventListener("keydown", handleKeyDown);
-window.addEventListener("keyup", handleKeyUp);
+window.addEventListener("keydown", handleKeyDown, eventOptions);
+window.addEventListener("keyup", handleKeyUp, eventOptions);
 
 // Frames
 const fixedFrameBox = document.getElementById("{uniqueID}_fixed_frame");
@@ -1089,22 +1115,12 @@ crosshatchCheckbox.addEventListener("change", update);
 directTransitCheckbox.addEventListener("change", update);
 
 function refreshFrames(){
-	let framelist = "";
 	const frames = new Set(tf.frame_list);
 	const manualFrame = georeferenceModule.localMapFrameId();
 	if (manualFrame) frames.add(manualFrame);
-	for (const key of frames) {
-		framelist += "<option value='"+key+"'>"+key+"</option>"
-	}
-	fixedFrameBox.innerHTML = framelist;
-
-	if(frames.has(fixed_frame)){
-		fixedFrameBox.value = fixed_frame;
-	}else{
-		framelist += "<option value='"+fixed_frame+"'>"+fixed_frame+"</option>"
-		fixedFrameBox.innerHTML = framelist;
-		fixedFrameBox.value = fixed_frame;
-	}
+	frames.add(fixed_frame);
+	fixedFrameBox.replaceChildren(...Array.from(frames, frame => new Option(frame, frame)));
+	fixedFrameBox.value = fixed_frame;
 }
 
 endpointConfigurationEditor = createEndpointConfiguration({
@@ -1115,9 +1131,10 @@ endpointConfigurationEditor = createEndpointConfiguration({
 	configuration: endpointConfiguration,
 	legacyManualTfFrame,
 	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
+	signal: lifecycle.signal,
 	onChange(configuration) {
 		endpointConfiguration = configuration;
-		saveSettings();
+		if (!operator) saveSettings();
 	},
 });
 navigationEditor = createEndpointConfiguration({
@@ -1127,9 +1144,10 @@ navigationEditor = createEndpointConfiguration({
 	configuration: navigationConfiguration,
 	legacyManualTfFrame,
 	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
+	signal: lifecycle.signal,
 	onChange(configuration) {
 		navigationConfiguration = configuration;
-		saveSettings();
+		if (!operator) saveSettings();
 	},
 });
 
@@ -1152,7 +1170,8 @@ refreshFrames();
 function dropdown_visibility(open){
 	icon.setAttribute("aria-expanded", String(open));
 	if(open){
-		drop_visibility.querySelector("span").textContent = missionVisible ? "Hide on map" : "Show on map";
+		drop_visibility.querySelector("span").textContent = operator ? operator.t(missionVisible ? "hide" : "show")
+			: missionVisible ? "Hide on map" : "Show on map";
 		drop_visibility.querySelector("path[visibility]").setAttribute("visibility", missionVisible ? "hidden" : "visible");
 		dropdown.style.display = "block";
 	}else{
@@ -1166,6 +1185,13 @@ function setMissionVisible(visible) {
 	saveSettings();
 	drawSurvey();
 }
+
+function applyOperatorMissionVisibility(event) {
+	if (event.detail.id !== "{uniqueID}") return;
+	if (!event.detail.visible && mode !== "IDLE") setMode("IDLE");
+	setMissionVisible(event.detail.visible);
+}
+if (operator) window.addEventListener("operator_mission_visibility", applyOperatorMissionVisibility, eventOptions);
 
 document.getElementById("{uniqueID}_focus").addEventListener("click", () => {
 	dropdown_visibility(false);
@@ -1203,11 +1229,11 @@ drop_visibility.addEventListener("click", () => {
 
 drop_start.addEventListener("click", (event) => {
 	if(survey_busy || survey_pending){
-		status.setWarn("Path is still generating, try again in a moment.");
+		status.setWarn(operator ? { key: "waitingSurvey" } : "Path is still generating, try again in a moment.");
 	} else if (survey_error) {
-		status.setError(survey_error);
+		status.setError(operator ? { key: "invalidSurvey" } : survey_error);
 	} else if(survey_points.length == 0){
-		status.setWarn("No survey path to send, define a polygon with at least 3 vertices.");
+		status.setWarn(operator ? { key: "drawSurvey" } : "No survey path to send, define a polygon with at least 3 vertices.");
 	}else{
 		sendMessage(survey_points);
 	}
@@ -1237,11 +1263,33 @@ function configureMission() {
 	dropdown_visibility(false);
 }
 
+if (operator) {
+	const updateVehicleChoice = operator.bindMission("{uniqueID}", "survey", operatorVehicleId, id => {
+		getMissionProjection(polygon.length > 0);
+		operatorVehicleId = id;
+		fixed_frame = operator.vehicles.get(id).missions.survey.frame;
+		refreshFrames();
+		update();
+	});
+	unregisterSharedMission = operator.registerSharedMission("{uniqueID}", data => {
+		loadMissionFields(data);
+		missionName.setName(data.mission_name);
+		updateVehicleChoice(operatorVehicleId);
+		refreshFrames();
+		icon.classList.toggle("mission-hidden", !missionVisible);
+		requestSurvey(false);
+		drawSurvey();
+	});
+	if (editNewOperatorMission) {
+		setMode("XY");
+		saveSettings();
+	}
+}
 drop_config.addEventListener("click", configureMission);
 bindContextAction(icon, configureMission);
 
 icon.classList.toggle("mission-hidden", !missionVisible);
-requestSurvey();
+requestSurvey(!operator || editNewOperatorMission);
 resizeScreen();
 
 console.log("Survey Widget Loaded {uniqueID}")

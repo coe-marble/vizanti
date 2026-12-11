@@ -7,20 +7,22 @@ setClickDelay(settings.click_delay_ms);
 
 var uid = NaN;
 var element_templates = {};
+const operator = window.vizantiOperator;
 
 function set_unique(string, uniqueid) {
 	return string.replaceAll('{uniqueID}', uniqueid);
 }
 
-function createElement(template, eid){
+function createElement(template, eid, type){
 	let div = document.createElement("div");
 	div.dataset.uniqueid = eid;
+	if (operator && type) div.dataset.widgetType = type;
 	div.innerHTML = set_unique(template, eid);
 	return div;
 }
 
-function createIcon(template, eid) {
-	const wrapper = createElement(template, eid);
+function createIcon(template, eid, type) {
+	const wrapper = createElement(template, eid, type);
 	const control = wrapper.querySelector("[data-widget-modal]");
 	if (!control) return wrapper;
 	const icon = control.closest(".icon");
@@ -94,7 +96,7 @@ function initializeNav() {
 		}
 
 		if(typeof container === 'undefined' || container == "icon_container")
-			icon_container.appendChild(createIcon(template.icon, eid));
+			icon_container.appendChild(createIcon(template.icon, eid, type));
 		else if(typeof container !== 'undefined' && container !== "icon_container"){
 			const container_element = document.getElementById(container);
 			const add_button = container_element && container_element.querySelector("[data-uniqueid='addbutton']");
@@ -107,19 +109,21 @@ function initializeNav() {
 		}
 
 		if (template.hasOwnProperty("modal"))
-			modal_container.appendChild(createElement(template.modal, eid));
+			modal_container.appendChild(createElement(template.modal, eid, type));
 
 		if (template.hasOwnProperty("view"))
-			view_container.appendChild(createElement(template.view, eid));
+			view_container.appendChild(createElement(template.view, eid, type));
 
 		if(template.hasOwnProperty("script"))
 			scripts.push(createScript(template.script, eid));
 	};
 
-	const add = element_templates["add"];
-	modal_container.appendChild(createElement(add.modal, "addbutton"));
-	icon_container.appendChild(createElement(add.icon, "addbutton"));
-	scripts.push(createScript(add.script, "addbutton"));
+	if (!operator) {
+		const add = element_templates["add"];
+		modal_container.appendChild(createElement(add.modal, "addbutton"));
+		icon_container.appendChild(createElement(add.icon, "addbutton"));
+		scripts.push(createScript(add.script, "addbutton"));
+	}
 
 	scripts.forEach(element => {
 		script_container.appendChild(element);
@@ -129,7 +133,7 @@ function initializeNav() {
 }
 
 function loadAll(){
-	initializeToolbarControls();
+	if (!operator) initializeToolbarControls();
 	Promise.all([elementTemplatesPromise]).then((values) => {
 		element_templates = values[0];
 
@@ -137,7 +141,21 @@ function loadAll(){
 		const view_container = document.getElementById("view_container");
 		const script_container = document.getElementById("script_container");
 
+		function mountWidget(type, id, containerId, topic) {
+			const template = element_templates[type];
+			const icon = createIcon(template.icon, id, type);
+			if (topic !== undefined) icon.dataset.topic = topic;
+			const container = document.getElementById(containerId);
+			container.insertBefore(icon, container.querySelector("[data-uniqueid='addbutton']"));
+			if (template.modal) modal_container.appendChild(createElement(template.modal, id, type));
+			if (template.view) view_container.appendChild(createElement(template.view, id, type));
+			if (template.script) script_container.appendChild(createScript(template.script, id));
+			window.dispatchEvent(new Event("icons_changed"));
+		}
+
 		window.addEventListener("add_widget", (event) => {
+			if (operator && (!["waypoints", "survey"].includes(event.widget_type) ||
+				!operator.vehicles.has(event.vehicleId) || !/^operator_mission_\d+$/.test(event.missionId))) return;
 			if(isNaN(uid)){
 				if(isNaN(settings.uid))
 					uid = 0;
@@ -145,32 +163,26 @@ function loadAll(){
 					uid = settings.uid;
 			}
 
-			const template = element_templates[event.widget_type];
-			const eid = event.widget_type+"_autoID_" + uid++;
+			const eid = operator ? event.missionId : event.widget_type+"_autoID_" + uid++;
+			if (operator) {
+				const vehicle = operator.vehicles.get(event.vehicleId);
+				settings[eid] = {
+					operator_vehicle_id: vehicle.id,
+					operator_new: true,
+					fixed_frame: vehicle.missions[event.widget_type].frame,
+					use_navigate_through_poses: true,
+				};
+			}
 			settings.navbar.push({ type: event.widget_type, id: eid, container_id: event.container_target });
 			settings.uid = uid;
 			settings.save();
 
-			const icon_element = createIcon(template.icon, eid);
-			icon_element.dataset.topic = event.widget_topic;
-
-			const icon_container = document.getElementById(event.container_target);
-			icon_container.insertBefore(icon_element, icon_container.querySelector("[data-uniqueid='addbutton']"));
-
-			if (template.hasOwnProperty("modal"))
-				modal_container.appendChild(createElement(template.modal, eid));
-
-			if (template.hasOwnProperty("view"))
-				view_container.appendChild(createElement(template.view, eid));
-
-			if(template.hasOwnProperty("script"))
-				script_container.appendChild(createScript(template.script, eid));
-
-			window.dispatchEvent(new Event("icons_changed"));
+			mountWidget(event.widget_type, eid, event.container_target, event.widget_topic);
 		});
 
 		window.addEventListener("remove_widget", (event) => {
 			const uniqueID = event.uniqueID;
+			if (operator && !/^operator_mission_\d+$/.test(uniqueID)) return;
 			const elementIndex = settings.navbar.findIndex((item) => item.id === uniqueID);
 
 			if (elementIndex !== -1) {
@@ -182,12 +194,20 @@ function loadAll(){
 				settings.navbar.splice(elementIndex, 1);
 				delete settings[uniqueID];
 
-				settings.save();
+				if (!event.remote) settings.save();
 				window.dispatchEvent(new Event("icons_changed"));
 			}
 		});
 
 		initializeNav();
+		if (operator) {
+			operator.mountSharedMission = (id, mission) => {
+				settings[id] = mission.settings;
+				settings.navbar.push({ id, type: mission.type });
+				mountWidget(mission.type, id, "icon_container");
+			};
+			window.dispatchEvent(new Event("operator_widgets_ready"));
+		}
 	});
 }
 

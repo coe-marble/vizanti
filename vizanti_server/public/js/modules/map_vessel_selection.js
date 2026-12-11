@@ -5,6 +5,7 @@ const layers = new Set();
 const hitRadius = 16;
 const dragThreshold = 8;
 const map = document.getElementById("view_container");
+const operator = window.vizantiOperator;
 let selection;
 let panel;
 let displayedVessel;
@@ -14,6 +15,7 @@ export function mapVesselAtPoint(x, y) {
 	let hit;
 	let nearest = hitRadius;
 	for (const layer of layers) {
+		if (!layer.isVisible()) continue;
 		for (const marker of layer.markers) {
 			const distance = Math.hypot(marker.x - x, marker.y - y);
 			if (distance > nearest) continue;
@@ -46,6 +48,7 @@ function createPanel() {
 		<dl></dl>
 		<button type="button" data-set-target hidden>Set Target</button>`;
 	element.querySelector("button").addEventListener("click", () => select(undefined));
+	if (operator) element.querySelector("button").setAttribute("aria-label", operator.t("close"));
 	element.querySelector("[data-set-target]").addEventListener("click", () => {
 		const selected = selection;
 		selected?.layer.setTarget?.(() => selected.layer.getVessel(selected.id));
@@ -59,7 +62,7 @@ function createPanel() {
 
 function refreshSelection() {
 	if (!selection) return;
-	const vessel = selection.layer.getVessel(selection.id);
+	const vessel = selection.layer.isVisible() && selection.layer.getVessel(selection.id);
 	if (!vessel) {
 		select(undefined);
 		return;
@@ -68,7 +71,9 @@ function refreshSelection() {
 	displayedVessel = vessel;
 	panel ??= createPanel();
 	panel.querySelector("strong").textContent = vessel.name;
-	panel.querySelector("[data-set-target]").hidden = !selection.layer.setTarget;
+	const setTarget = panel.querySelector("[data-set-target]");
+	setTarget.hidden = !selection.layer.setTarget;
+	if (operator) setTarget.textContent = operator.t("setTarget");
 	const fields = [
 		...(vessel.details ?? []),
 		["Latitude", vessel.latitude.toFixed(5)],
@@ -83,7 +88,7 @@ function refreshSelection() {
 		if (value == null || value === "") continue;
 		const term = document.createElement("dt");
 		const description = document.createElement("dd");
-		term.textContent = label;
+		term.textContent = operator?.t(label.toLowerCase()) || label;
 		description.textContent = value;
 		list.append(term, description);
 	}
@@ -92,10 +97,19 @@ function refreshSelection() {
 	panel.style.top = `${Math.max(8, Math.min(selection.y + 16, window.innerHeight - panel.offsetHeight - 8))}px`;
 }
 
+if (operator) {
+	window.addEventListener("operator_language_changed", () => {
+		if (!panel) return;
+		panel.querySelector("button").setAttribute("aria-label", operator.t("close"));
+		displayedVessel = undefined;
+		refreshSelection();
+	});
+}
+
 // Each source supplies visible marker positions and current details for its
 // own IDs. Selection and hit testing are shared across all vessel layers.
-export function registerMapVesselLayer({ getVessel, onSelectionChange, setTarget }) {
-	const layer = { getVessel, onSelectionChange, setTarget, markers: [] };
+export function registerMapVesselLayer({ getVessel, onSelectionChange, setTarget, isVisible = () => true }) {
+	const layer = { getVessel, onSelectionChange, setTarget, isVisible, markers: [] };
 	layers.add(layer);
 	return {
 		updateMarkers(markers) {
