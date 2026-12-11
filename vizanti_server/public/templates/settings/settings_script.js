@@ -2,6 +2,7 @@ let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let StatusModule = await import(`${base_url}/js/modules/status.js`);
+const { clickDelayRange, getClickDelay, setClickDelay } = await import(`${base_url}/js/modules/input_gestures.js`);
 
 let view = viewModule.view;
 let endpointService = endpointServiceModule.endpointService;
@@ -18,6 +19,19 @@ let status = new Status(
 const icon = document.getElementById("{uniqueID}_icon").getElementsByTagName('img')[0];
 const selectionbox = document.getElementById("{uniqueID}_fixedframe");
 const colourpicker = document.getElementById("{uniqueID}_colorpicker");
+const clickDelayInput = document.getElementById("{uniqueID}_click_delay");
+
+clickDelayInput.min = clickDelayRange.min;
+clickDelayInput.max = clickDelayRange.max;
+clickDelayInput.value = getClickDelay();
+clickDelayInput.addEventListener("change", () => {
+	if (clickDelayInput.validity.valid && Number.isInteger(clickDelayInput.valueAsNumber)) {
+		setClickDelay(clickDelayInput.valueAsNumber);
+		settings.click_delay_ms = getClickDelay();
+		settings.save();
+	}
+	clickDelayInput.value = getClickDelay();
+});
 
 colourpicker.addEventListener("input", (event) =>{
 	document.body.style.backgroundColor = colourpicker.value;

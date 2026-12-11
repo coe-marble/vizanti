@@ -359,10 +359,11 @@ function enqueueRender() {
 }
 
 function resizeScreen(){
+	const toolbarHeight = icon_bar.inert ? 0 : icon_bar.offsetHeight;
 	canvas.width = 110;
-	canvas.height = window.innerHeight - icon_bar.offsetHeight;
+	canvas.height = window.innerHeight - toolbarHeight;
 
-	canvas.style.height = (window.innerHeight - icon_bar.offsetHeight) +"px";
+	canvas.style.height = (window.innerHeight - toolbarHeight) +"px";
 	canvas.style.width = "110px";
 
 	if(MODES[modeSelector.value].dir == "depth")

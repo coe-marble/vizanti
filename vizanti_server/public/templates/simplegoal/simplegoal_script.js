@@ -1,4 +1,4 @@
-const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
+const { bindModalAction } = await import(`${base_url}/js/modules/input_gestures.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let StatusModule = await import(`${base_url}/js/modules/status.js`);
@@ -215,7 +215,7 @@ icon.addEventListener("click", () => {
 	discoverTopics();
 	setActive(!goalActive);
 });
-bindContextAction(icon, () => {
+bindModalAction(icon, () => {
 	openModal("{uniqueID}_modal");
 	discoverTopics();
 });

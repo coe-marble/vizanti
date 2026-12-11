@@ -1,4 +1,4 @@
-const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
+const { bindModalAction } = await import(`${base_url}/js/modules/input_gestures.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let utilModule = await import(`${base_url}/js/modules/util.js`);
@@ -214,7 +214,7 @@ updateIcon();
 icondiv.addEventListener("click", () => {
 	sendMessage();
 });
-bindContextAction(icondiv, () => {
+bindModalAction(icondiv, () => {
 	endpointConfigurationEditor.refresh();
 	openModal("{uniqueID}_modal");
 });

@@ -1,4 +1,4 @@
-import { bindContextAction, bindPointerDrag, toolbarIcon } from "./input_gestures.js";
+import { bindContextAction, bindDoubleAction, bindPointerDrag, toolbarIcon } from "./input_gestures.js";
 
 const panels = new Map();
 let frontPanel;
@@ -29,7 +29,7 @@ document.addEventListener("keydown", event => {
 	if (event.key === "Escape") closeMenu();
 });
 
-export function registerWidgetPanel({ icon, panel, pinned = false, onVisibility, onPin, configure }) {
+export function registerWidgetPanel({ icon, panel, pinned = false, onVisibility, onPin, configure, doubleClickOptions = false }) {
 	const id = icon.parentElement.dataset.uniqueid;
 	const entry = { element: panel, pinned, setOpen };
 	panels.set(icon, entry);
@@ -95,8 +95,13 @@ export function registerWidgetPanel({ icon, panel, pinned = false, onVisibility,
 	}
 
 	bindContextAction(icon, showMenu);
+	bindDoubleAction(icon, doubleClickOptions ? showMenu : configure);
 	const header = panel.querySelector(".widget-header");
-	if (header) bindContextAction(header, showMenu, target => !target.closest("button, select, input, a"));
+	if (header) {
+		const isHeader = target => !target.closest("button, select, input, a");
+		bindContextAction(header, showMenu, isHeader);
+		if (doubleClickOptions) bindDoubleAction(header, showMenu, isHeader);
+	}
 	icon.tabIndex = 0;
 	icon.setAttribute("role", "button");
 	icon.addEventListener("keydown", event => {
@@ -124,13 +129,4 @@ export function bindDockResize(panel, handle, onResize, isMaximized = () => fals
 		const width = start.width + start.x - event.clientX;
 		panel.style.width = `${Math.max(window.innerWidth / 3, Math.min(window.innerWidth * 0.94, width))}px`;
 	}, onResize);
-}
-
-export function trackToolbarHeight() {
-	const toolbar = document.getElementById("icon_bar");
-	const update = () => {
-		document.documentElement.style.setProperty("--vizanti-toolbar-height", `${toolbar.offsetHeight}px`);
-	};
-	new ResizeObserver(update).observe(toolbar);
-	update();
 }

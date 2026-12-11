@@ -1,4 +1,4 @@
-const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
+const { bindModalAction } = await import(`${base_url}/js/modules/input_gestures.js`);
 const { settings } = await import(`${base_url}/js/modules/persistent.js`);
 const { Status } = await import(`${base_url}/js/modules/status.js`);
 const { endpointService } = await import(`${base_url}/js/modules/endpoint_service.js`);
@@ -252,8 +252,7 @@ for (const [slot, select] of [axisXSelect, axisYSelect].entries()) {
 	});
 }
 updateAxisOptions(0);
-bindContextAction(icon, () => icon.click());
-icon.addEventListener("click", () => {
+bindModalAction(icon, () => {
 	openModal("{uniqueID}_modal");
 	schedulePoll();
 });

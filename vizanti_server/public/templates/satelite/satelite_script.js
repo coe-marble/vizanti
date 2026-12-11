@@ -1,4 +1,4 @@
-const { bindContextAction, isTouchTap } = await import(`${base_url}/js/modules/input_gestures.js`);
+const { bindMapContextAction, isTouchTap } = await import(`${base_url}/js/modules/input_gestures.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -99,7 +99,7 @@ const mapPointer = document.getElementById("{uniqueID}_map_pointer");
 const gotoPointAction = document.getElementById("{uniqueID}_goto_point_action");
 const stopGotoPointAction = document.getElementById("{uniqueID}_stop_goto_point_action");
 const setMapOriginAction = document.getElementById("{uniqueID}_set_map_origin_action");
-let contextMenuLocksMapInput = false;
+let previousMapMovement;
 let chartDetailsRequest;
 
 contextMenu.addEventListener("mousedown", (event) => event.stopPropagation());
@@ -108,9 +108,9 @@ contextMenu.addEventListener("touchstart", (event) => event.stopPropagation());
 function closeContextMenu(){
 	contextMenu.style.display = "none";
 	mapPointer.style.display = "none";
-	if(contextMenuLocksMapInput){
-		view.setInputMovementEnabled(true);
-		contextMenuLocksMapInput = false;
+	if (previousMapMovement !== undefined) {
+		view.setInputMovementEnabled(previousMapMovement);
+		previousMapMovement = undefined;
 	}
 }
 
@@ -1448,10 +1448,12 @@ async function publishGotoPoint(configuration, mapPoint, lla) {
 
 
 gotoPointAction.addEventListener("click", () => {
+	if (gotoPointAction.getAttribute("aria-disabled") === "true") return;
 	handleGotoPoint(gotoClickPosition.x, gotoClickPosition.y);
 	closeContextMenu();
 });
 stopGotoPointAction.addEventListener("click", () => {
+	if (stopGotoPointAction.getAttribute("aria-disabled") === "true") return;
 	void stopSelectedNavigation();
 	closeContextMenu();
 });
@@ -1470,7 +1472,7 @@ function initialize(){
 }
 
 
-bindContextAction(canvas, (event) => {
+const unbindMapContext = bindMapContextAction(canvas, event => {
 	closeChartDetails();
 	gotoClickPosition = { x: event.clientX, y: event.clientY };
 	updateGotoPointAvailability();
@@ -1489,18 +1491,22 @@ bindContextAction(canvas, (event) => {
 	const maxMenuTop = window.scrollY + window.innerHeight - contextMenu.offsetHeight;
 	contextMenu.style.left = `${Math.max(window.scrollX, Math.min(event.pageX + 10, maxMenuLeft))}px`;
 	contextMenu.style.top = `${Math.max(window.scrollY, Math.min(event.pageY + 10, maxMenuTop))}px`;
+	previousMapMovement ??= view.input_movement;
+	view.handleDragEnd();
 	view.setInputMovementEnabled(false);
-	contextMenuLocksMapInput = true;
+	contextMenu.focus({ preventScroll: true });
 });
 
 
-function dismissContextMenuOnOutsidePress(event) {
-	if (contextMenuLocksMapInput && !contextMenu.contains(event.target)) {
+function dismissContextMenu(event) {
+	if (previousMapMovement === undefined) return;
+	if (event.type === "keydown" ? event.key === "Escape" : !contextMenu.contains(event.target)) {
 		closeContextMenu();
 	}
 }
 
-document.addEventListener("pointerdown", dismissContextMenuOnOutsidePress, true);
+document.addEventListener("pointerdown", dismissContextMenu, true);
+document.addEventListener("keydown", dismissContextMenu);
 
 let chartPress;
 canvas.addEventListener("pointerdown", event => {
@@ -1627,8 +1633,8 @@ useTfOriginButton.addEventListener("click", () => {
 });
 
 setMapOriginAction.addEventListener("click", () => {
-	closeContextMenu();
 	if (!clickedMapOrigin) return;
+	closeContextMenu();
 
 	const { latitude, longitude, altitude } = clickedMapOrigin;
 	fixedPointInput.value = [latitude, longitude, altitude].join(",");
@@ -1713,8 +1719,10 @@ window.addEventListener("remove_widget", function removeGeoreference(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
 	closeContextMenu();
 	closeChartDetails();
+	unbindMapContext();
 	updateTileRequests(new Map());
-	document.removeEventListener("pointerdown", dismissContextMenuOnOutsidePress, true);
+	document.removeEventListener("pointerdown", dismissContextMenu, true);
+	document.removeEventListener("keydown", dismissContextMenu);
 	document.removeEventListener("pointerdown", dismissChartDetails, true);
 	document.removeEventListener("keydown", dismissChartDetails);
 	georeferenceModule.unregisterMapGeoreference("{uniqueID}");

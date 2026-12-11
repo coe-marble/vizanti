@@ -1,4 +1,4 @@
-const { bindContextAction, isTouchInput, isTouchTap } = await import(`${base_url}/js/modules/input_gestures.js`);
+const { bindModalAction, isTouchInput, isTouchTap } = await import(`${base_url}/js/modules/input_gestures.js`);
 const { mapVesselAtPoint } = await import(`${base_url}/js/modules/map_vessel_selection.js`);
 
 let viewModule = await import(`${base_url}/js/modules/view.js`);
@@ -378,16 +378,16 @@ window.addEventListener('resize', resizeScreen);
 window.addEventListener('orientationchange', resizeScreen);
 
 let isRobotFocused = false;
-bindContextAction(icon, () => openModal("{uniqueID}_modal"));
+bindModalAction(icon, () => openModal("{uniqueID}_modal"));
 icon.addEventListener("click", (event) => {
 	event.stopPropagation();
 	selectCurrentVehicle();
 });
 
-icon.addEventListener("dblclick", (event) => {
-	event.stopPropagation();
+document.getElementById("{uniqueID}_focus_btn").addEventListener("click", () => {
 	if (vehicleSelectionModule.getSelectedVehicle()?.id !== "{uniqueID}") selectCurrentVehicle();
 	if (!isRobotFocused) setActive(true);
+	closeModal("{uniqueID}_modal");
 });
 
 function selectCurrentVehicle() {
@@ -450,8 +450,8 @@ function updateVehicleSelection(event) {
 		? "rgba(255, 255, 255, 1.0)"
 		: "rgba(124, 124, 124, 0.3)";
 	icon.title = isSelected
-		? `Selected vehicle: ${event.detail.name}. Double-click to focus.`
-		: "Click to select. Double-click to focus.";
+		? `Selected vehicle: ${event.detail.name}. Double-click for settings.`
+		: "Click to select. Double-click for settings.";
 	drawRobot();
 }
 

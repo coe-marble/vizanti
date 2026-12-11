@@ -1,6 +1,9 @@
 import { settings } from './modules/persistent.js';
 import { elementTemplatesPromise } from './modules/elements.js';
-import { trackToolbarHeight } from './modules/widget_panels.js';
+import { initializeToolbarControls } from './modules/toolbar_controls.js';
+import { bindModalAction, setClickDelay } from './modules/input_gestures.js';
+
+setClickDelay(settings.click_delay_ms);
 
 var uid = NaN;
 var element_templates = {};
@@ -14,6 +17,24 @@ function createElement(template, eid){
 	div.dataset.uniqueid = eid;
 	div.innerHTML = set_unique(template, eid);
 	return div;
+}
+
+function createIcon(template, eid) {
+	const wrapper = createElement(template, eid);
+	const control = wrapper.querySelector("[data-widget-modal]");
+	if (!control) return wrapper;
+	const icon = control.closest(".icon");
+	const open = () => openModal(control.dataset.widgetModal);
+	bindModalAction(icon, open);
+	icon.tabIndex = 0;
+	icon.setAttribute("role", "button");
+	icon.setAttribute("aria-haspopup", "dialog");
+	icon.addEventListener("keydown", event => {
+		if (event.repeat || !["Enter", " "].includes(event.key)) return;
+		event.preventDefault();
+		open();
+	});
+	return wrapper;
 }
 
 function createScript(template, eid){
@@ -73,15 +94,15 @@ function initializeNav() {
 		}
 
 		if(typeof container === 'undefined' || container == "icon_container")
-			icon_container.appendChild(createElement(template.icon, eid));
+			icon_container.appendChild(createIcon(template.icon, eid));
 		else if(typeof container !== 'undefined' && container !== "icon_container"){
 			const container_element = document.getElementById(container);
 			const add_button = container_element && container_element.querySelector("[data-uniqueid='addbutton']");
 			if (container_element && add_button) {
-				container_element.insertBefore(createElement(template.icon, eid), add_button);
+				container_element.insertBefore(createIcon(template.icon, eid), add_button);
 			} else {
 				console.warn(`Widget ${eid} references missing container ${container}; placing it in the icon bar.`);
-				icon_container.appendChild(createElement(template.icon, eid));
+				icon_container.appendChild(createIcon(template.icon, eid));
 			}
 		}
 
@@ -108,7 +129,7 @@ function initializeNav() {
 }
 
 function loadAll(){
-	trackToolbarHeight();
+	initializeToolbarControls();
 	Promise.all([elementTemplatesPromise]).then((values) => {
 		element_templates = values[0];
 
@@ -130,7 +151,7 @@ function loadAll(){
 			settings.uid = uid;
 			settings.save();
 
-			const icon_element = createElement(template.icon, eid);
+			const icon_element = createIcon(template.icon, eid);
 			icon_element.dataset.topic = event.widget_topic;
 
 			const icon_container = document.getElementById(event.container_target);

@@ -283,6 +283,7 @@ function configure() {
 
 const dock = registerWidgetPanel({
     icon, panel, pinned: panelPinned, configure,
+    doubleClickOptions: true,
     onVisibility: render,
     onPin(pinned) {
         panelPinned = pinned;
@@ -295,10 +296,7 @@ for (const type of ["mousedown", "mousemove", "touchstart", "touchmove", "wheel"
 }
 document.getElementById("{uniqueID}_configure").addEventListener("click", configure);
 document.getElementById("{uniqueID}_close").addEventListener("click", () => dock.setOpen(false));
-icon.addEventListener("click", () => {
-    dock.toggle();
-    if (!panel.hidden && !adapterConfiguration?.adapterId) configure();
-});
+icon.addEventListener("click", dock.toggle);
 
 const renderTimer = window.setInterval(render, 500);
 const publisherTimer = window.setInterval(() => {

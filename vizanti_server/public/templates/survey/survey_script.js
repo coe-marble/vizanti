@@ -1,4 +1,5 @@
 const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
+const { bindMissionMenu } = await import(`${base_url}/js/modules/mission_menu.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -32,6 +33,8 @@ let status = new Status(
 let fixed_frame = tf.fixed_frame;
 let missionReference = null;
 let missionVisible = true;
+let missionMarkers = [];
+let unbindMissionMenu;
 let drawProjection;
 let base_link_frame = find_base_frame();
 let seq = 0;
@@ -633,6 +636,7 @@ function drawSurvey(){
 
 	ctx.clearRect(0, 0, wid, hei);
 
+	missionMarkers = [];
 	drawProjection = getMissionProjection(polygon.length > 0);
 	if (!missionVisible && !active) return;
 	if(!drawProjection.canDisplay){
@@ -644,6 +648,7 @@ function drawSurvey(){
 	const INNER_PX = mode != "Z" ? 10 : 15;
 
 	const viewPoly = polygon.map(pointToScreen);
+	missionMarkers = viewPoly.slice();
 
 	// stacked translucent fills: one layer for the turnaround area, another on the polygon itself
 	const turnaround = Math.max(parseFloat(turnaroundBox.value) || 0, 0);
@@ -679,6 +684,7 @@ function drawSurvey(){
 
 	if(survey_points.length >= 2){
 		const viewSurvey = survey_points.map(pointToScreen);
+		missionMarkers = missionMarkers.concat(viewSurvey);
 
 		const pathColor = active ? SURVEY_ACTIVE_COLOR : SURVEY_COLOR;
 		ctx.lineWidth = 2.5;
@@ -766,6 +772,7 @@ function drawSurvey(){
 		ctx.textAlign = "center";
 		transect_labels.forEach((label, index) => {
 			const pos = pointToScreen(label);
+			missionMarkers.push(pos);
 			ctx.fillStyle = SURVEY_DARK;
 			ctx.beginPath();
 			ctx.arc(pos.x, pos.y, 9, 0, 2 * Math.PI, false);
@@ -783,6 +790,7 @@ function drawSurvey(){
 	if(polygon.length >= 3 && start_marker && end_marker){
 		const sm = pointToScreen(start_marker);
 		const em = pointToScreen(end_marker);
+		missionMarkers.push(sm, em);
 		drawNode(sm, active ? "#c8ffd4" : START_COLOR, mode == "Z" ? formatZ(start_marker.z)+"m" : "", 0.7);
 		drawNode(em, active ? "#ffd2ce" : END_COLOR, mode == "Z" ? formatZ(end_marker.z)+"m" : "", 0.7);
 	}
@@ -999,7 +1007,7 @@ window.addEventListener("remove_widget", function removeSurvey(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
 	if (activeNavigation) void cancelNavigation();
 	if (mode !== "IDLE") setMode("IDLE");
-	document.removeEventListener("click", dismissDropdownOnOutsideClick, true);
+	unbindMissionMenu?.();
 	worker_thread.terminate();
 	window.removeEventListener("map_georeference_changed", drawSurvey);
 	window.removeEventListener("remove_widget", removeSurvey);
@@ -1190,6 +1198,7 @@ refreshFrames();
 //dropdown stuff
 
 function dropdown_visibility(open){
+	icon.setAttribute("aria-expanded", String(open));
 	if(open){
 		drop_visibility.querySelector("span").textContent = missionVisible ? "Hide on map" : "Show on map";
 		drop_visibility.querySelector("path[visibility]").setAttribute("visibility", missionVisible ? "hidden" : "visible");
@@ -1206,36 +1215,7 @@ function setMissionVisible(visible) {
 	drawSurvey();
 }
 
-bindContextAction(icon, () => icon.click());
-icon.addEventListener("click", (event) => {
-	event.stopPropagation();
-	if (event.detail > 1) return;
-
-	if(mode != "IDLE"){
-		setMode("IDLE");
-	}else{
-		const rect = icon.getBoundingClientRect();
-		const dropdownWidth = 90;
-		let top = rect.bottom + 5;
-		let left = rect.left;
-
-		if (left + dropdownWidth > window.innerWidth) {
-			left = window.innerWidth - dropdownWidth - 5;
-		}
-
-		if (left < 5) {
-			left = 5;
-		}
-
-		dropdown.style.top = `${top}px`;
-		dropdown.style.left = `${left}px`;
-
-		dropdown_visibility(dropdown.style.display == "none")
-	}
-});
-
-icon.addEventListener("dblclick", (event) => {
-	event.stopPropagation();
+document.getElementById("{uniqueID}_focus").addEventListener("click", () => {
 	dropdown_visibility(false);
 	setMissionVisible(true);
 	const missionPoints = [...polygon, ...survey_points, start_marker, end_marker].filter(Boolean);
@@ -1246,20 +1226,22 @@ icon.addEventListener("dblclick", (event) => {
 	}
 });
 
-function dismissDropdownOnOutsideClick(event) {
-	if (!dropdown.contains(event.target) && !icon.contains(event.target)) {
-		dropdown_visibility(false);
-	}
-}
-
-// Capture the click before another widget icon can stop propagation.
-document.addEventListener("click", dismissDropdownOnOutsideClick, true);
-
 const drop_start = document.getElementById("{uniqueID}_sendAction");
 const drop_stop = document.getElementById("{uniqueID}_stopAction");
 const drop_xy = document.getElementById("{uniqueID}_editXY");
 const drop_z = document.getElementById("{uniqueID}_editZ");
 const drop_visibility = document.getElementById("{uniqueID}_toggle_visibility");
+unbindMissionMenu = bindMissionMenu({
+	icon,
+	menu: dropdown,
+	getMarkers: () => missionMarkers,
+	setOpen: dropdown_visibility,
+	exitEditing() {
+		if (mode === "IDLE") return false;
+		setMode("IDLE");
+		return true;
+	},
+});
 const drop_config = document.getElementById("{uniqueID}_config");
 
 drop_visibility.addEventListener("click", () => {
@@ -1293,11 +1275,14 @@ drop_z.addEventListener("click", (event) => {
 	dropdown_visibility(false);
 });
 
-drop_config.addEventListener("click", (event) => {
+function configureMission() {
 	refreshFrames();
 	openModal("{uniqueID}_modal");
 	dropdown_visibility(false);
-});
+}
+
+drop_config.addEventListener("click", configureMission);
+bindContextAction(icon, configureMission);
 
 icon.classList.toggle("mission-hidden", !missionVisible);
 requestSurvey();

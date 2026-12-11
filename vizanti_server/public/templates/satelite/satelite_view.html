@@ -1,10 +1,11 @@
 <canvas id="{uniqueID}_canvas" style="z-index: -5;"></canvas>
 <img id="{uniqueID}_map_pointer" class="map-pointer" src="assets/location_pin.svg"
     style="display: none; position: absolute; z-index: 1000; width: 32px; height: 32px; pointer-events: none;">
-<div id="{uniqueID}_context_menu" class="context-menu" data-preserve-vehicle-selection>
-  <div id="{uniqueID}_goto_point_action" class="menu-item">GoTo Point</div>
-  <div id="{uniqueID}_stop_goto_point_action" class="menu-item menu-item-disabled" aria-disabled="true">Stop</div>
-  <div id="{uniqueID}_set_map_origin_action" class="menu-item menu-item-disabled" aria-disabled="true">Set Map Origin</div>
+<div id="{uniqueID}_context_menu" class="context-menu inputelement" role="dialog" aria-label="Go To Point"
+    tabindex="-1" data-preserve-vehicle-selection>
+  <button type="button" id="{uniqueID}_goto_point_action" class="menu-item">Go To Point</button>
+  <button type="button" id="{uniqueID}_stop_goto_point_action" class="menu-item menu-item-disabled" aria-disabled="true">Stop</button>
+  <button type="button" id="{uniqueID}_set_map_origin_action" class="menu-item menu-item-disabled" aria-disabled="true">Set Map Origin</button>
 </div>
 <section id="{uniqueID}_chart_details" class="map-object-details inputelement" aria-labelledby="{uniqueID}_chart_details_title"
     data-preserve-vehicle-selection hidden>

@@ -1,4 +1,5 @@
 const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
+const { bindMissionMenu } = await import(`${base_url}/js/modules/mission_menu.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -31,6 +32,8 @@ let status = new Status(
 let fixed_frame = tf.fixed_frame;
 let missionReference = null;
 let missionVisible = true;
+let missionMarkers = [];
+let unbindMissionMenu;
 let drawProjection;
 let base_link_frame = find_base_frame();
 let mode = "IDLE";
@@ -583,6 +586,7 @@ function drawWaypoints() {
 
     ctx.clearRect(0, 0, wid, hei);
 
+	missionMarkers = [];
 	drawProjection = getMissionProjection(points.length > 0);
 	if (!missionVisible && !active) return;
 	const transformAvailable = drawProjection.canDisplay;
@@ -602,6 +606,7 @@ function drawWaypoints() {
 	const viewPoints = points.map((point) =>
 		pointToScreen(point)
 	);
+	missionMarkers = viewPoints;
 
 	if(margin.value > 0){
 		drawOffsetPath(viewPoints, margin.value * view.getMapUnitsInPixels(1.0), startIndex);
@@ -773,12 +778,13 @@ function drawWaypoints() {
 		//draw depth scale
 		if(drag_point >= 0){
 			const p = viewPoints[drag_point];
+			const toolbarHeight = icon_bar.inert ? 0 : icon_bar.offsetHeight;
 
 			const grad = ctx.createLinearGradient(p.x-60, p.y, p.x+25, p.y)
 			grad.addColorStop(0.0, "rgba(0, 0, 0, 0.75)");
 			grad.addColorStop(1.0, "transparent");
 			ctx.fillStyle = grad;
-			ctx.fillRect(p.x-60, icon_bar.offsetHeight, 85, window.innerHeight-icon_bar.offsetHeight)
+			ctx.fillRect(p.x-60, toolbarHeight, 85, window.innerHeight-toolbarHeight)
 
 			ctx.lineWidth = 2;
 			ctx.strokeStyle = "white";
@@ -840,13 +846,13 @@ function drawWaypoints() {
 			ctx.lineWidth = 5;
 			ctx.strokeStyle = "#446294";
 			ctx.beginPath();
-			ctx.moveTo(p.x-60, icon_bar.offsetHeight);
+			ctx.moveTo(p.x-60, toolbarHeight);
 			ctx.lineTo(p.x-60, window.innerHeight);
 
 			//up arrow
-			ctx.moveTo(p.x-65, icon_bar.offsetHeight+10);
-			ctx.lineTo(p.x-60, icon_bar.offsetHeight);
-			ctx.lineTo(p.x-55, icon_bar.offsetHeight+10);
+			ctx.moveTo(p.x-65, toolbarHeight+10);
+			ctx.lineTo(p.x-60, toolbarHeight);
+			ctx.lineTo(p.x-55, toolbarHeight+10);
 
 			//down arrow
 			ctx.moveTo(p.x-65, window.innerHeight-10);
@@ -1132,7 +1138,7 @@ window.addEventListener("map_georeference_changed", drawWaypoints);
 window.addEventListener("remove_widget", function removeWaypointGeoreference(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
 	if (mode !== "IDLE") setMode("IDLE");
-	document.removeEventListener("click", dismissDropdownOnOutsideClick, true);
+	unbindMissionMenu?.();
 	window.removeEventListener("map_georeference_changed", drawWaypoints);
 	window.removeEventListener("remove_widget", removeWaypointGeoreference);
 });
@@ -1321,6 +1327,7 @@ refreshFrames();
 //dropdown stuff
 
 function dropdown_visibility(open){
+	icon.setAttribute("aria-expanded", String(open));
 	if(open){
 		drop_visibility.querySelector("span").textContent = missionVisible ? "Hide on map" : "Show on map";
 		drop_visibility.querySelector("path[visibility]").setAttribute("visibility", missionVisible ? "hidden" : "visible");
@@ -1337,37 +1344,7 @@ function setMissionVisible(visible) {
 	drawWaypoints();
 }
 
-// Toggle dropdown on click
-bindContextAction(icon, () => icon.click());
-icon.addEventListener("click", (event) => {
-	event.stopPropagation();
-	if (event.detail > 1) return;
-
-	if(mode != "IDLE"){
-		setMode("IDLE");
-	}else{
-		const rect = icon.getBoundingClientRect();
-		const dropdownWidth = 90;
-		let top = rect.bottom + 5; // Default: below the icon
-		let left = rect.left;
-
-		if (left + dropdownWidth > window.innerWidth) {
-			left = window.innerWidth - dropdownWidth - 5;
-		}
-
-		if (left < 5) {
-			left = 5;
-		}
-
-		dropdown.style.top = `${top}px`;
-		dropdown.style.left = `${left}px`;
-	
-		dropdown_visibility(dropdown.style.display == "none")
-	}
-});
-
-icon.addEventListener("dblclick", (event) => {
-	event.stopPropagation();
+document.getElementById("{uniqueID}_focus").addEventListener("click", () => {
 	dropdown_visibility(false);
 	setMissionVisible(true);
 	if (points.length === 0) return;
@@ -1377,20 +1354,22 @@ icon.addEventListener("dblclick", (event) => {
 	}
 });
 
-function dismissDropdownOnOutsideClick(event) {
-	if (!dropdown.contains(event.target) && !icon.contains(event.target)) {
-		dropdown_visibility(false);
-	}
-}
-
-// Capture the click before another widget icon can stop propagation.
-document.addEventListener("click", dismissDropdownOnOutsideClick, true);
-
 const drop_start = document.getElementById("{uniqueID}_sendAction");
 const drop_stop = document.getElementById("{uniqueID}_stopAction");
 const drop_xy = document.getElementById("{uniqueID}_editXY");
 const drop_z = document.getElementById("{uniqueID}_editZ");
 const drop_visibility = document.getElementById("{uniqueID}_toggle_visibility");
+unbindMissionMenu = bindMissionMenu({
+	icon,
+	menu: dropdown,
+	getMarkers: () => missionMarkers,
+	setOpen: dropdown_visibility,
+	exitEditing() {
+		if (mode === "IDLE") return false;
+		setMode("IDLE");
+		return true;
+	},
+});
 const drop_config = document.getElementById("{uniqueID}_config");
 
 drop_visibility.addEventListener("click", () => {
@@ -1421,11 +1400,14 @@ drop_z.addEventListener("click", (event) => {
 	dropdown_visibility(false);
 });
 
-drop_config.addEventListener("click", (event) => {
+function configureMission() {
 	refreshFrames();
 	openModal("{uniqueID}_modal");
 	dropdown_visibility(false);
-});
+}
+
+drop_config.addEventListener("click", configureMission);
+bindContextAction(icon, configureMission);
 
 navigateThroughPosesCheckbox.addEventListener("change", () => {
 	useNavigateThroughPoses = navigateThroughPosesCheckbox.checked;

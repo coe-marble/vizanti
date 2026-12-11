@@ -33,7 +33,9 @@ let grid_colour_sub = "#294056";
 let grid_autoscale = 'Coarse';
 let grid_subdivisions = 2;
 let grid_frame = "";
+let grid_visible = true;
 
+const visibility = document.getElementById("{uniqueID}_visible");
 const colourpicker = document.getElementById("{uniqueID}_colorpicker");
 const colourpicker_sub = document.getElementById("{uniqueID}_colorpicker_sub");
 const autoscale = document.getElementById("{uniqueID}_autoscale");
@@ -51,10 +53,12 @@ if(settings.hasOwnProperty("{uniqueID}")){
 	grid_autoscale = loaded_data.autoscale ?? 'Off';
 	grid_subdivisions = loaded_data.subdivisions ?? 1;
 	grid_frame = loaded_data.frame ?? "";
+	grid_visible = loaded_data.visible ?? true;
 }else{
 	saveSettings();
 }
 
+visibility.checked = grid_visible;
 linethickness.value = grid_thickness;
 colourpicker.value = grid_colour;
 autoscale.value = grid_autoscale;
@@ -77,7 +81,8 @@ function saveSettings(){
 		colour_sub: grid_colour_sub,
 		autoscale: grid_autoscale,
 		subdivisions: grid_subdivisions,
-		frame: grid_frame
+		frame: grid_frame,
+		visible: grid_visible
 	}
 	settings.save();
 }
@@ -207,23 +212,23 @@ function drawGridLines(m, bounds, step, subdivisions) {
 	ctx.stroke();
 }
 
-function drawGridScale(m, wid, hei) {
+function drawGridScale(m, wid, hei, distance = grid_size) {
 	const xoffset = wid < hei ? 40 : 100;
 	const yoffset = 40;
 
-	// pixel length of one grid step along the grid's local x axis
-	const line_length = grid_size * Math.hypot(m.a, m.b);
+	// Pixel length of the labelled distance along the grid's local x axis.
+	const line_length = distance * Math.hypot(m.a, m.b);
 	const xscale_start = parseInt(wid - xoffset - line_length);
 
 	drawScreenLine(xscale_start, hei - yoffset, wid - xoffset, hei - yoffset, grid_colour, 2);
 	drawScreenLine(xscale_start, hei - yoffset - 5, xscale_start, hei - yoffset + 5, grid_colour, 2);
 	drawScreenLine(wid - xoffset, hei - yoffset - 5, wid - xoffset, hei - yoffset + 5, grid_colour, 2);
 
-	let scale_text = String(grid_size) + ' m';
-	if(grid_size >= 1000)
-		scale_text = String(grid_size / 1000) + ' km';
-	else if(grid_size < 1)
-		scale_text = String(grid_size * 100) + ' cm';
+	let scale_text = String(distance) + ' m';
+	if(distance >= 1000)
+		scale_text = String(distance / 1000) + ' km';
+	else if(distance < 1)
+		scale_text = String(distance * 100) + ' cm';
 
 	ctx.font = "16px Monospace";
 	ctx.textAlign = "center";
@@ -267,6 +272,15 @@ async function drawGrid() {
 		grid_size = calculateScale(visible_meters / 7);
 	else if(grid_autoscale === 'Rough')
 		grid_size = calculateScale(visible_meters / 3);
+
+	if (!grid_visible) {
+		const distance = grid_autoscale === 'Off'
+			? calculateScale(Math.min(wid, hei) / (7 * Math.hypot(m.a, m.b)))
+			: grid_size;
+		drawGridScale(m, wid, hei, distance);
+		status.setOK("Grid lines hidden.");
+		return;
+	}
 
 	// diagonal / spacing is a rotation-invariant upper bound on how many lines the AABB draw
 	// ranges can produce, so staying under it here guarantees the draw loops stay bounded too
@@ -328,6 +342,12 @@ window.addEventListener('orientationchange', resizeScreen);
 
 click_icon.addEventListener("click", (event) => {
 	updateFrameList();
+});
+
+visibility.addEventListener("change", () => {
+	grid_visible = visibility.checked;
+	drawGrid();
+	saveSettings();
 });
 
 frameselector.addEventListener("input", (event) => {

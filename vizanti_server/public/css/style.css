@@ -31,6 +31,7 @@
 	--vizanti-panel-radius: 10px;
 	--vizanti-section-radius: 6px;
 	--vizanti-control-radius: 4px;
+	--vizanti-toolbar-slide: 180ms cubic-bezier(0.25, 0.7, 0.35, 1);
 }
 
 html, body {
@@ -197,7 +198,8 @@ object {
 	background-color: rgba(175, 0, 0, 0.397);
 }
 
-.icon.vehicle-selected {
+.icon.vehicle-selected,
+.icon.mission-menu-trigger[aria-expanded="true"] {
 	outline: 3px solid #4da3ff;
 	outline-offset: 2px;
 	box-shadow: 0 0 10px rgba(77, 163, 255, 0.7);
@@ -236,7 +238,7 @@ object {
 }
   
 #icon_bar {
-	background-color: rgba(0, 0, 0, 0.7);
+	background-color: color-mix(in srgb, var(--vizanti-surface) 76%, transparent);
 	height: 70px;
 	width: 100%;
 	min-height: 90px;
@@ -248,13 +250,101 @@ object {
 	position: fixed;
 	top: 0;
 	left: 0;
-	transition: height 0.1s;
+	transition: height 0.1s, transform var(--vizanti-toolbar-slide);
 	z-index: 10;
 	-ms-overflow-style: none;
 }
 
 #icon_bar::-webkit-scrollbar {
 	display: none;
+}
+
+#icon_bar.icon-bar-collapsed {
+	transform: translateY(-100%);
+}
+
+#icon_bar_controls {
+	position: fixed;
+	top: var(--vizanti-plugin-bar-height, 100px);
+	inset-inline: 0;
+	z-index: 11;
+	transition: top var(--vizanti-toolbar-slide);
+}
+
+#icon_bar_control_strip {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+	align-items: center;
+	box-sizing: border-box;
+	padding-inline: 8px;
+	background: var(--vizanti-surface);
+	border-bottom: 1px solid var(--vizanti-border);
+	transition: transform var(--vizanti-toolbar-slide), opacity var(--vizanti-toolbar-slide);
+}
+
+#icon_bar_control_strip > button {
+	margin: 0;
+	min-height: 30px;
+}
+
+#icon_bar_toggle {
+	grid-column: 1 / -1;
+	grid-row: 1;
+	width: 100%;
+	display: grid;
+	place-items: center;
+	background: transparent;
+	border-color: transparent;
+}
+
+#icon_bar_toggle:hover,
+#icon_bar_toggle:focus-visible {
+	background: var(--vizanti-surface-raised);
+}
+
+#icon_bar_toggle::before {
+	content: "";
+	width: 8px;
+	height: 8px;
+	border-left: 2px solid currentColor;
+	border-top: 2px solid currentColor;
+	transform: translateY(2px) rotate(45deg);
+}
+
+#icon_bar_toggle[aria-expanded="false"]::before {
+	transform: translateY(-2px) rotate(225deg);
+}
+
+#fullscreen_toggle {
+	grid-column: 3;
+	grid-row: 1;
+	justify-self: end;
+	position: relative;
+	padding: 2px 6px;
+	font-size: 0.875rem;
+}
+
+@media (hover: hover) and (pointer: fine) {
+	#icon_bar:not(:hover) + #icon_bar_controls:not(:hover):not(:has(:focus-visible)) > #icon_bar_control_strip {
+		transform: translateY(-100%);
+		opacity: 0;
+		pointer-events: none;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	#icon_bar, #icon_bar_controls, #icon_bar_control_strip {
+		transition: none;
+	}
+}
+
+#fullscreen_status {
+	position: absolute;
+	top: 100%;
+	right: 8px;
+	padding: 4px 8px;
+	background: var(--vizanti-surface);
+	border-radius: var(--vizanti-section-radius);
 }
 
 #icon_bar::-webkit-scrollbar-thumb {
@@ -1285,33 +1375,59 @@ li {
   display: none; /* Hidden by default */
   position: absolute; /* Allows manual X/Y positioning */
   z-index: 10000; /* Ensures it sits on top of everything */
-  background: #ffffff;
-  border: 1px solid #ccc;
-  border-radius: 4px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  color: var(--vizanti-text);
+  background: var(--vizanti-surface);
+  border: 1px solid var(--vizanti-border);
+  border-radius: var(--vizanti-section-radius);
+  box-shadow: var(--vizanti-panel-shadow);
   padding: 5px 0;
   min-width: 150px;
-  font-family: sans-serif;
+  font-family: var(--vizanti-font);
 }
 
 .menu-item {
+  display: block;
+  width: 100%;
   padding: 8px 16px;
   cursor: pointer;
-  color: #333;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  font-family: inherit;
   font-size: 14px;
+  text-align: left;
 }
 
 .menu-item:hover {
-  background-color: #f5f5f5;
+  background-color: var(--vizanti-surface-raised);
 }
 
 .menu-item.menu-item-disabled {
-  color: #999;
+  color: var(--vizanti-text-muted);
   cursor: not-allowed;
 }
 
 .menu-item.menu-item-disabled:hover {
   background-color: transparent;
+}
+
+.context-menu > .menu-item + .menu-item,
+.dropdown-inner > .dropdown-item + .dropdown-item {
+	position: relative;
+}
+
+.context-menu > .menu-item + .menu-item::before,
+.dropdown-inner > .dropdown-item + .dropdown-item::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	inset-inline: 8px;
+	border-top: 1px solid var(--vizanti-divider);
+	pointer-events: none;
+}
+
+.double-action {
+	touch-action: manipulation;
 }
 
 .map-object-details {

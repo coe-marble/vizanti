@@ -3240,6 +3240,7 @@ panel.addEventListener('wheel', event => {
 
 const dock = registerWidgetPanel({
 	icon, panel, pinned: panelPinned,
+	doubleClickOptions: true,
 	configure: () => openModal('{uniqueID}_modal'),
 	onVisibility(open) {
 		if (open) void probeForAttachableRuntime();

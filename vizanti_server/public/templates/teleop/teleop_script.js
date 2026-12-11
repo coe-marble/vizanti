@@ -1,4 +1,4 @@
-const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
+const { bindContextAction, bindDoubleAction } = await import(`${base_url}/js/modules/input_gestures.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let joystickModule = await import(`${base_url}/js/modules/joystick.js`);
 let StatusModule = await import(`${base_url}/js/modules/status.js`);
@@ -435,7 +435,7 @@ function setLock(lock){
 	updateColor(colourpickerBox.value, opacityBox.value);
 }
 
-click_icon.addEventListener("click", () => openModal("{uniqueID}_modal"));
+bindDoubleAction(click_icon, () => openModal("{uniqueID}_modal"));
 bindContextAction(click_icon, () => {
 	setLock(!joy_locked);
 	saveSettings();

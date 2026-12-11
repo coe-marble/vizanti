@@ -168,6 +168,19 @@
 	text-align: left;
 }
 
+.widget-context-menu > button + button {
+	position: relative;
+}
+
+.widget-context-menu > button + button::before {
+	content: "";
+	position: absolute;
+	top: -3px;
+	inset-inline: 0;
+	border-top: 1px solid var(--vizanti-divider);
+	pointer-events: none;
+}
+
 .widget-context-menu button[aria-pressed="true"]::after {
 	content: " ✓";
 }
