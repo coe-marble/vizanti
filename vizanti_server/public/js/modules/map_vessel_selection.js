@@ -43,8 +43,13 @@ function createPanel() {
 			<strong id="map_vessel_details_title"></strong>
 			<button type="button" class="map-object-details-close" aria-label="Close vessel details">×</button>
 		</header>
-		<dl></dl>`;
+		<dl></dl>
+		<button type="button" data-set-target hidden>Set Target</button>`;
 	element.querySelector("button").addEventListener("click", () => select(undefined));
+	element.querySelector("[data-set-target]").addEventListener("click", () => {
+		const selected = selection;
+		selected?.layer.setTarget?.(() => selected.layer.getVessel(selected.id));
+	});
 	element.addEventListener("mousedown", event => event.stopPropagation());
 	element.addEventListener("touchstart", event => event.stopPropagation());
 	element.addEventListener("pointerup", event => event.stopPropagation());
@@ -63,6 +68,7 @@ function refreshSelection() {
 	displayedVessel = vessel;
 	panel ??= createPanel();
 	panel.querySelector("strong").textContent = vessel.name;
+	panel.querySelector("[data-set-target]").hidden = !selection.layer.setTarget;
 	const fields = [
 		...(vessel.details ?? []),
 		["Latitude", vessel.latitude.toFixed(5)],
@@ -88,8 +94,8 @@ function refreshSelection() {
 
 // Each source supplies visible marker positions and current details for its
 // own IDs. Selection and hit testing are shared across all vessel layers.
-export function registerMapVesselLayer({ getVessel, onSelectionChange }) {
-	const layer = { getVessel, onSelectionChange, markers: [] };
+export function registerMapVesselLayer({ getVessel, onSelectionChange, setTarget }) {
+	const layer = { getVessel, onSelectionChange, setTarget, markers: [] };
 	layers.add(layer);
 	return {
 		updateMarkers(markers) {

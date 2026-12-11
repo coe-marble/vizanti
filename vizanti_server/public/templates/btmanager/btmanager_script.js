@@ -1783,8 +1783,8 @@ function renderNodeCatalog(documentRoot) {
 	bundledNodeCatalog.forEach(node => addNode({
 		...node,
 		tags: node.tags || [node.kind.toLowerCase(), 'nav2', node.name.toLowerCase()],
-		source: 'Nav2',
-		ports: [],
+		source: node.source || 'Nav2',
+		ports: node.ports || [],
 	}));
 
 	documentRoot.querySelectorAll('TreeNodesModel > *').forEach(model => {
@@ -1940,8 +1940,8 @@ function renderPropertyEditor(node, element) {
 		try {
 			const values = Array.from(list.querySelectorAll('.btmanager-attribute-row')).map(row => {
 				const [nameInput, valueInput] = row.querySelectorAll('input');
-				return { name: nameInput.value.trim(), value: valueInput.value };
-			}).filter(attribute => attribute.name);
+				return { name: nameInput.value.trim(), value: valueInput.value, suggested: row.hasAttribute('data-suggested') };
+			}).filter(attribute => attribute.name && (!attribute.suggested || attribute.value !== ''));
 			const names = new Set();
 			values.forEach(attribute => {
 				if (!/^[A-Za-z_][A-Za-z0-9_.:-]*$/.test(attribute.name)) throw new Error(`Invalid attribute name: ${attribute.name}`);
@@ -1966,14 +1966,15 @@ function renderPropertyEditor(node, element) {
 		clearTimeout(persistTimer);
 		persistTimer = setTimeout(persistAttributes, 250);
 	};
-	const addRow = (name = '', value = '') => {
+	const addRow = (name = '', value = '', suggestion = null) => {
 		const row = document.createElement('div');
 		row.className = 'btmanager-attribute-row';
+		if (suggestion !== null) row.setAttribute('data-suggested', '');
 		const nameInput = document.createElement('input');
 		nameInput.placeholder = 'name';
 		nameInput.value = name;
 		const valueInput = document.createElement('input');
-		valueInput.placeholder = 'value';
+		valueInput.placeholder = suggestion || 'value';
 		valueInput.value = value;
 		const remove = document.createElement('button');
 		remove.type = 'button';
@@ -1990,6 +1991,9 @@ function renderPropertyEditor(node, element) {
 		list.appendChild(row);
 	};
 	Array.from(element.attributes).forEach(attribute => addRow(attribute.name, attribute.value));
+	for (const port of node.ports || []) {
+		if (port.name && !element.hasAttribute(port.name)) addRow(port.name, '', port.defaultValue || port.direction);
+	}
 	const actions = document.createElement('div');
 	actions.className = 'btmanager-inspector-actions';
 	const add = document.createElement('button');

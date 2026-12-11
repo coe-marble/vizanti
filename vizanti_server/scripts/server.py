@@ -13,6 +13,7 @@ import sys
 from functools import lru_cache
 from urllib.parse import urlencode
 from urllib.request import urlopen
+from uuid import uuid4
 
 from flask import Flask, jsonify, render_template, send_from_directory, make_response, request
 from waitress import wasyncore
@@ -34,6 +35,7 @@ OPENSEAMAP_WMS_LAYERS = {
 	"contours": (OPENSEAMAP_DEPTH_SERVICE, "openseamap:contour2,openseamap:contour"),
 }
 WEB_MERCATOR_LIMIT = 20037508.342789244
+VEHICLE_ACTIVITY_SESSION = uuid4().hex
 
 node = None
 param_base_url = ""
@@ -183,7 +185,9 @@ def get_paths(path, valid_extensions):
 	return response
 
 def index():
-	return render_template('index.html', base_url=param_base_url)
+	return render_template(
+		'index.html', base_url=param_base_url, vehicle_activity_session=VEHICLE_ACTIVITY_SESSION,
+	)
 
 def get_openseamap_tile(layer, z, x, y):
 	"""Serve fixed OpenSeaMap WMS layers as same-origin tiles for the canvas cache."""

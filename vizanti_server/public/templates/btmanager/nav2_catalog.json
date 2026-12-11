@@ -2,6 +2,36 @@
   "version": 1,
   "nodes": [
     {
+      "name": "NavigateToTarget",
+      "kind": "Action",
+      "source": "Marble",
+      "tags": ["action", "marble", "target", "ais"],
+      "ports": [
+        { "name": "target_mmsi", "direction": "input" },
+        { "name": "latitude", "direction": "input" },
+        { "name": "longitude", "direction": "input" },
+        { "name": "maneuver", "direction": "input" },
+        { "name": "stand_off_distance", "direction": "input" },
+        { "name": "server_name", "direction": "input", "defaultValue": "navigate_to_target" },
+        { "name": "activity", "direction": "output" },
+        { "name": "error_code_id", "direction": "output" },
+        { "name": "error_msg", "direction": "output" }
+      ]
+    },
+    {
+      "name": "TargetPathKeepsStandoff",
+      "kind": "Condition",
+      "source": "Marble",
+      "tags": ["condition", "marble", "target", "stand-off"],
+      "ports": [
+        { "name": "path", "direction": "input" },
+        { "name": "target", "direction": "input" },
+        { "name": "robot_frame", "direction": "input" },
+        { "name": "distance", "direction": "input" },
+        { "name": "error", "direction": "output" }
+      ]
+    },
+    {
       "name": "PipelineSequence",
       "kind": "Control",
       "children": {

@@ -3,7 +3,7 @@
 
 {% include "head.html" %}
 
-<body class="noselect">
+<body class="noselect" data-vehicle-activity-session="{{ vehicle_activity_session | default('') }}">
 
 	{% include "iconbar.html" %}
 

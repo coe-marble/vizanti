@@ -2,7 +2,17 @@
 	<div class="modal_inner noselect">
 		<h3>Robot Model</h3>
 		<p id="{uniqueID}_status" class="status">Status: Ok.</p>
-		<hr class="dark_hr"/>
+		<button id="{uniqueID}_stop_vehicle" class="delete_button robotmodel-stop-button" type="button">Stop vehicle and cancel missions</button>
+		<p id="{uniqueID}_stop_status" role="status" hidden></p>
+		<div class="tab" role="tablist" aria-label="Robot Model">
+			<button class="tablinks active-tab" type="button" id="{uniqueID}_log_tab" role="tab" aria-selected="true" aria-controls="{uniqueID}_log_panel">Log</button>
+			<button class="tablinks" type="button" id="{uniqueID}_setup_tab" role="tab" aria-selected="false" aria-controls="{uniqueID}_setup_panel" tabindex="-1">Setup</button>
+		</div>
+		<section id="{uniqueID}_log_panel" role="tabpanel" aria-labelledby="{uniqueID}_log_tab">
+			<p id="{uniqueID}_target_navigation_empty" class="comment">No vehicle activity recorded.</p>
+			<ol id="{uniqueID}_target_navigation_activity" class="target-navigation-log"></ol>
+		</section>
+		<section id="{uniqueID}_setup_panel" role="tabpanel" aria-labelledby="{uniqueID}_setup_tab" hidden>
 
 		<div class="sprite-selector">
 			<div class="tab" id="{uniqueID}_gallery_tabs">
@@ -65,7 +75,7 @@
 		<hr class="dark_hr"/>
 
 		<button id="{uniqueID}_remove" class="delete_button" onclick="removeWidget('{uniqueID}')">Remove Widget</button>
-
+		</section>
 
 	</div>
 </div>

@@ -1,5 +1,11 @@
-const { bindModalAction, isTouchInput, isTouchTap } = await import(`${base_url}/js/modules/input_gestures.js`);
+const { bindModalAction, getClickDelay, isTouchInput, isTouchTap } =
+	await import(`${base_url}/js/modules/input_gestures.js`);
 const { mapVesselAtPoint } = await import(`${base_url}/js/modules/map_vessel_selection.js`);
+const { cancelVehicleTargetNavigation } =
+	await import(`${base_url}/js/modules/target_navigation.js`);
+const { getVehicleActivity, recordVehicleActivity } = await import(`${base_url}/js/modules/vehicle_activity.js`);
+const { cancelVehicleMissions } = await import(`${base_url}/js/modules/mission_execution.js`);
+const { cancelVehicleGoals } = await import(`${base_url}/js/modules/vehicle_stop.js`);
 
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
@@ -67,6 +73,80 @@ const offsetYawSelector = document.getElementById("{uniqueID}_offset_yaw");
 
 const robotName = document.getElementById("{uniqueID}_name");
 const adapterConfigurationContainer = document.getElementById("{uniqueID}_adapter_configuration");
+const targetNavigationLog = document.getElementById("{uniqueID}_target_navigation_activity");
+const targetNavigationEmpty = document.getElementById("{uniqueID}_target_navigation_empty");
+const stopButton = document.getElementById("{uniqueID}_stop_vehicle");
+const stopStatus = document.getElementById("{uniqueID}_stop_status");
+const modalTabs = [document.getElementById("{uniqueID}_log_tab"), document.getElementById("{uniqueID}_setup_tab")];
+
+function selectRobotModelTab(selected) {
+	for (const tab of modalTabs) {
+		const active = tab === selected;
+		tab.classList.toggle("active-tab", active);
+		tab.setAttribute("aria-selected", String(active));
+		tab.tabIndex = active ? 0 : -1;
+		document.getElementById(tab.getAttribute("aria-controls")).hidden = !active;
+	}
+}
+
+for (const tab of modalTabs) {
+	tab.addEventListener("click", () => selectRobotModelTab(tab));
+	tab.addEventListener("keydown", event => {
+		if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+		event.preventDefault();
+		const next = modalTabs.find(candidate => candidate !== tab);
+		selectRobotModelTab(next);
+		next.focus();
+	});
+}
+
+stopButton.addEventListener("click", async () => {
+	const vehicle = getCurrentVehicle();
+	const log = message => recordVehicleActivity(vehicle.id, message);
+	stopButton.disabled = true;
+	stopStatus.hidden = false;
+	stopStatus.textContent = "Cancelling missions…";
+	log("Requested cancellation of all vehicle missions.");
+	try {
+		window.dispatchEvent(new CustomEvent("vehicle_stop_requested", { detail: vehicle }));
+		cancelVehicleMissions(vehicle.id);
+		void cancelVehicleTargetNavigation(vehicle.id).catch(error => log(error.message));
+		const result = await cancelVehicleGoals(vehicle.adapterConfiguration, log);
+		stopStatus.textContent = result.incomplete ? "Some mission cancellations could not be checked." :
+			`${result.cancelled} goals accepted cancellation.`;
+	} catch (error) {
+		stopStatus.textContent = error.message;
+		log(`Stop request failed: ${error.message}`);
+	} finally {
+		stopButton.disabled = false;
+	}
+});
+
+function renderVehicleActivity() {
+	const activity = getVehicleActivity("{uniqueID}");
+	targetNavigationEmpty.hidden = activity.length > 0;
+	targetNavigationLog.replaceChildren(...[...activity].reverse().map(({ stamp, message }) => {
+		const row = document.createElement("li");
+		const time = document.createElement("time");
+		time.dateTime = stamp;
+		time.textContent = new Date(stamp).toLocaleString();
+		row.append(time, ` ${message}`);
+		return row;
+	}));
+}
+
+function onVehicleActivity(event) {
+	if (event.detail === "{uniqueID}") renderVehicleActivity();
+}
+
+window.addEventListener("vehicle_activity", onVehicleActivity);
+window.addEventListener("remove_widget", function removeVehicleActivity(event) {
+	if (event.uniqueID !== "{uniqueID}") return;
+	mapInput.abort();
+	window.removeEventListener("vehicle_activity", onVehicleActivity);
+	window.removeEventListener("remove_widget", removeVehicleActivity);
+});
+renderVehicleActivity();
 
 const opacitySlider = document.getElementById('{uniqueID}_opacity');
 const opacityValue = document.getElementById('{uniqueID}_opacity_value');
@@ -378,7 +458,12 @@ window.addEventListener('resize', resizeScreen);
 window.addEventListener('orientationchange', resizeScreen);
 
 let isRobotFocused = false;
-bindModalAction(icon, () => openModal("{uniqueID}_modal"));
+const mapInput = new AbortController();
+function openRobotModelModal() {
+	openModal("{uniqueID}_modal");
+}
+
+bindModalAction(icon, openRobotModelModal);
 icon.addEventListener("click", (event) => {
 	event.stopPropagation();
 	selectCurrentVehicle();
@@ -459,15 +544,16 @@ window.addEventListener("vehicle_selection_changed", updateVehicleSelection);
 updateVehicleSelection({ detail: vehicleSelectionModule.getSelectedVehicle() });
 registerCurrentVehicle();
 
-function selectRobotOnMap(event) {
-	if (event.button !== 0 || mapVesselAtPoint(event.clientX, event.clientY)) {
-		return;
+function robotOnMapHit(event) {
+	if (event.button !== 0 || !canvas.isConnected || event.target.closest?.(".inputelement") ||
+		mapVesselAtPoint(event.clientX, event.clientY)) {
+		return false;
 	}
 
 	const robotFrame = tf.absoluteTransforms[frame];
 	const modelImage = models[sprite];
 	if (!robotFrame || !modelImage) {
-		return;
+		return false;
 	}
 
 	const unit = view.getMapUnitsInPixels(1.0);
@@ -488,17 +574,38 @@ function selectRobotOnMap(event) {
 		event.clientY - robotPosition.y,
 	);
 
-	if (distance <= hitRadius) {
-		selectCurrentVehicle();
-	}
+	return distance <= hitRadius;
 }
 
+function openRobotFromMap(event) {
+	event.preventDefault();
+	event.stopImmediatePropagation();
+	selectCurrentVehicle();
+	openRobotModelModal();
+}
+
+const mapInputOptions = { signal: mapInput.signal };
 view_container.addEventListener("mousedown", event => {
-	if (!isTouchInput(event)) selectRobotOnMap(event);
-});
+	if (!isTouchInput(event) && robotOnMapHit(event)) selectCurrentVehicle();
+}, mapInputOptions);
+view_container.addEventListener("dblclick", event => {
+	if (!isTouchInput(event) && robotOnMapHit(event)) openRobotFromMap(event);
+}, mapInputOptions);
+
+let lastRobotTap;
 view_container.addEventListener("pointerup", event => {
-	if (isTouchTap(event)) selectRobotOnMap(event);
-});
+	const previous = lastRobotTap;
+	lastRobotTap = undefined;
+	if (!isTouchTap(event) || !robotOnMapHit(event)) return;
+	// The map cancels native touch clicks while handling pan and pinch gestures.
+	if (previous && event.timeStamp - previous.timeStamp <= getClickDelay() &&
+		Math.hypot(event.clientX - previous.clientX, event.clientY - previous.clientY) <= 10) {
+		openRobotFromMap(event);
+		return;
+	}
+	lastRobotTap = { timeStamp: event.timeStamp, clientX: event.clientX, clientY: event.clientY };
+	selectCurrentVehicle();
+}, mapInputOptions);
 
 
 function refresh_icon_label(uniqueID, icon) {

@@ -1,5 +1,7 @@
 const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
 const { bindMissionMenu, bindMissionPointEditor } = await import(`${base_url}/js/modules/mission_menu.js`);
+const { publishMissionPath, startMissionAction, requestMissionCancellation } =
+	await import(`${base_url}/js/modules/mission_execution.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -336,6 +338,11 @@ function getPose(x, y, z, quat){
 }
 
 async function sendMessage(pointlist){
+	if (pointlist.length === 0 && (activeNavigateThroughPosesAction || useNavigateThroughPoses)) {
+		await cancelNavigateThroughPoses();
+		return;
+	}
+
 	const projection = getMissionProjection(pointlist.length > 0);
 	pointlist = pointlist.map(point => projection.toFrame(point));
 	if (pointlist.some(point => !point || ![point.x, point.y, point.z].every(Number.isFinite))) {
@@ -344,11 +351,7 @@ async function sendMessage(pointlist){
 	}
 
 	if (useNavigateThroughPoses) {
-		if (pointlist.length === 0) {
-			await cancelNavigateThroughPoses();
-		} else {
-			await sendNavigateThroughPoses(pointlist);
-		}
+		await sendNavigateThroughPoses(pointlist);
 		return;
 	}
 
@@ -393,11 +396,16 @@ async function sendMessage(pointlist){
 		}
 	}
 
-	endpointService.publish(configuration, guiMessages.createPath({
-		frameId: fixed_frame,
-		stamp: timeStamp,
-		poses: poseList,
-	}));
+	try {
+		publishMissionPath(topicEndpointConfigurationEditor, configuration, guiMessages.createPath({
+			frameId: fixed_frame,
+			stamp: timeStamp,
+			poses: poseList,
+		}), "Waypoint");
+	} catch (error) {
+		status.setError(`Could not publish the waypoint path: ${error.message}`);
+		return;
+	}
 	status.setOK();
 
 	setMode("IDLE");
@@ -442,50 +450,20 @@ async function sendNavigateThroughPoses(pointlist) {
 	if (!configuration) {
 		return;
 	}
-	const goal = navigateThroughPosesGoal(pointlist);
+	const previousRun = activeNavigateThroughPosesAction;
+	if (previousRun && !await requestMissionCancellation(previousRun)) return;
+	if (activeNavigateThroughPosesAction && activeNavigateThroughPosesAction !== previousRun) return;
 
-	try {
-		if (activeNavigateThroughPosesAction !== null) {
-			const previousAction = activeNavigateThroughPosesAction;
-			await previousAction.cancel();
-			if (activeNavigateThroughPosesAction === previousAction) {
-				activeNavigateThroughPosesAction = null;
-			}
-		}
-
-		const action = await endpointService.runAction(
-			configuration,
-			goal,
-			{
-				onGoalAccepted() {
-					status.setOK("NavigateThroughPoses mission accepted.");
-				},
-			},
-		);
-		activeNavigateThroughPosesAction = action;
-		void action.result.then(result => {
-			if (activeNavigateThroughPosesAction !== action) {
-				return;
-			}
-			activeNavigateThroughPosesAction = null;
-			if (result.status === 4) {
-				status.setOK("NavigateThroughPoses mission completed.");
-			} else {
-				status.setError(
-					`NavigateThroughPoses ended with action status ${result.status}.`,
-				);
-			}
-		}).catch(error => {
-			if (activeNavigateThroughPosesAction === action) {
-				activeNavigateThroughPosesAction = null;
-				status.setError(`NavigateThroughPoses failed: ${error.message}`);
-			}
+	const run = startMissionAction(actionEndpointConfigurationEditor, configuration,
+		navigateThroughPosesGoal(pointlist), "Waypoint", (level, message, mission) => {
+			if (activeNavigateThroughPosesAction === mission) status[level](message);
 		});
-		setMode("IDLE");
-		closeModal("{uniqueID}_modal");
-	} catch (error) {
-		status.setError(`Could not start NavigateThroughPoses: ${error.message}`);
-	}
+	activeNavigateThroughPosesAction = run;
+	void run.finished.then(() => {
+		if (activeNavigateThroughPosesAction === run) activeNavigateThroughPosesAction = null;
+	});
+	setMode("IDLE");
+	closeModal("{uniqueID}_modal");
 }
 
 async function cancelNavigateThroughPoses() {
@@ -494,16 +472,7 @@ async function cancelNavigateThroughPoses() {
 		return;
 	}
 
-	try {
-		const action = activeNavigateThroughPosesAction;
-		await action.cancel();
-		if (activeNavigateThroughPosesAction === action) {
-			activeNavigateThroughPosesAction = null;
-		}
-		status.setOK("Cancelling NavigateThroughPoses mission.");
-	} catch (error) {
-		status.setError(`Could not cancel NavigateThroughPoses: ${error.message}`);
-	}
+	await requestMissionCancellation(activeNavigateThroughPosesAction);
 }
 
 const canvas = document.getElementById('{uniqueID}_canvas');

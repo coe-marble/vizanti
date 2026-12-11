@@ -827,6 +827,12 @@ button {
 	float: right;
 }
 
+.robotmodel-stop-button {
+	display: block;
+	float: none;
+	margin-bottom: 12px;
+}
+
 button:enabled:hover {
 	transform: scale(1.02);
 	text-decoration: none;
@@ -1481,6 +1487,46 @@ li {
 
 .map-object-details a {
 	color: var(--vizanti-info);
+}
+
+.target-navigation-dialog {
+	box-sizing: border-box;
+	width: min(440px, calc(100vw - 24px));
+	max-height: calc(100dvh - 24px);
+	padding: 16px;
+	color: var(--vizanti-text);
+	background: var(--vizanti-surface);
+	border: 1px solid var(--vizanti-border);
+	border-radius: var(--vizanti-panel-radius);
+}
+
+.target-navigation-dialog::backdrop {
+	background: var(--vizanti-overlay);
+}
+
+.target-navigation-dialog form {
+	display: grid;
+	gap: 8px;
+}
+
+.target-navigation-dialog :is(h3, p, select, input) {
+	margin: 0;
+}
+
+.target-navigation-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.target-navigation-log {
+	max-height: 12em;
+	overflow: auto;
+	overflow-wrap: anywhere;
+}
+
+.target-navigation-log time {
+	color: var(--vizanti-text-muted);
 }
 
 .robotmodel-adapter,

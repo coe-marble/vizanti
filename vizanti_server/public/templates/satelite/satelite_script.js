@@ -1013,8 +1013,6 @@ const COVARIANCE_TYPE = {
 	3: "(known)"
 }
 
-let connect_retry = 0;
-
 //Topic
 function connect(){
 	if (useManualFix) return;
@@ -1046,7 +1044,7 @@ function connect(){
 	mapSubscription = endpointService.subscribe(configuration, navSatFixMessageType, (message) => {
 		if (useManualFix) return;
 
-		if(new Date() - update_throttle < 4000 || opacitySlider.value == 0.0) //reduces jitter and CPU load in raw receiver mode
+		if(new Date() - update_throttle < 4000) //reduces jitter and CPU load in raw receiver mode
 			return;
 
 		update_throttle = new Date();
@@ -1069,21 +1067,8 @@ function connect(){
 
 		text_frame.innerText = "TF Frame: "+message.frameId;
 
-		const frame = tf.getAbsoluteTransform({ frame_id: message.frameId, stamp: message.stamp });
-
-		if(!frame){
-			status.setError("Required transform frame \""+message.frameId+"\" not found.");
-			connect_retry = (connect_retry + 1) % 5;
-			if(connect_retry != 0){
-				console.log("Satelite tiles connect retry...")
-				setTimeout(connect, 500);
-				return;
-			}
-			return;
-		}
-
-		connect_retry = 0;
-		map_fix = { ...message, frame };
+		// Retain the fix even if its transform arrives later. TF updates trigger a redraw.
+		map_fix = { ...message };
 
 		// Only rebuild the ENU origin and tile state if the actual fix changed.
 		// If it's the same position with a new header, no need to dump the corner cache and redo all the tile math.
@@ -1300,6 +1285,11 @@ function localGotoActionsToStop(vehicle) {
 	const active = [...gotoActions.values()].filter(state =>
 		state.replacementPending || (state.active && !state.active.cancelRequested));
 	return vehicle ? active.filter(state => state.vehicleId === vehicle.id) : active.slice(-1);
+}
+
+function cancelPendingVehicleGoto(event) {
+	if (!event.detail?.id) return;
+	for (const state of localGotoActionsToStop(event.detail)) void stopGotoPoint(state);
 }
 
 function updateStopGotoPointAvailability() {
@@ -1797,6 +1787,7 @@ georeferenceModule.registerMapGeoreference("{uniqueID}", () => {
 	};
 });
 window.addEventListener("rosbridge_change", publishManualFrame);
+window.addEventListener("vehicle_stop_requested", cancelPendingVehicleGoto);
 window.addEventListener("remove_widget", function removeGeoreference(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
 	closeContextMenu();
@@ -1804,6 +1795,7 @@ window.addEventListener("remove_widget", function removeGeoreference(event) {
 	unbindMapContext();
 	updateTileRequests(new Map());
 	window.removeEventListener("rosbridge_change", publishManualFrame);
+	window.removeEventListener("vehicle_stop_requested", cancelPendingVehicleGoto);
 	document.removeEventListener("pointerdown", dismissContextMenu, true);
 	document.removeEventListener("keydown", dismissContextMenu);
 	document.removeEventListener("pointerdown", dismissChartDetails, true);

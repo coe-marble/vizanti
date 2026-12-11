@@ -1,5 +1,7 @@
 const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
 const { bindMissionMenu, bindMissionPointEditor } = await import(`${base_url}/js/modules/mission_menu.js`);
+const { publishMissionPath, startMissionAction, requestMissionCancellation } =
+	await import(`${base_url}/js/modules/mission_execution.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -469,65 +471,25 @@ async function sendNavigateThroughPoses(path) {
 		return;
 	}
 
-	const run = { action: null, cancelRequested: false };
-	activeNavigation = run;
-	setNavigationStatus("setWarn", "Sending NavigateThroughPoses goal…");
 	const header = { frame_id: path.frameId, stamp: path.stamp };
-	try {
-		run.action = await endpointService.runAction(configuration, {
-			poses: {
-				header,
-				goals: path.poses.map(({ position, orientation }) => ({ header, pose: { position, orientation } })),
-			},
-			behavior_tree: "",
-		}, {
-			requireConnected: true,
-			onGoalAccepted() {
-				if (activeNavigation !== run) return;
-				if (run.cancelRequested) {
-					// The first cancellation can arrive before ROS has registered the goal.
-					run.cancelSent = false;
-					if (run.action) void cancelNavigation(run);
-					return;
-				}
-				setNavigationStatus("setOK", "NavigateThroughPoses mission accepted.");
-			},
-		});
-		if (run.cancelRequested) void cancelNavigation(run);
-		const outcome = await run.action.result;
-		if (outcome.status === 4 && !outcome.result?.error_code) {
-			setNavigationStatus("setOK", "NavigateThroughPoses mission completed.");
-		} else if (outcome.status === 5) {
-			setNavigationStatus("setOK", "NavigateThroughPoses mission cancelled.");
-		} else {
-			setNavigationStatus("setError", outcome.result?.error_msg || `NavigateThroughPoses ended with status ${outcome.status}.`);
-		}
-	} catch (error) {
-		setNavigationStatus("setError", `NavigateThroughPoses failed: ${error.message}`);
-	} finally {
-		activeNavigation = null;
-	}
+	const run = startMissionAction(navigationEditor, configuration, {
+		poses: {
+			header,
+			goals: path.poses.map(({ position, orientation }) => ({ header, pose: { position, orientation } })),
+		},
+		behavior_tree: "",
+	}, "Survey", setNavigationStatus);
+	activeNavigation = run;
+	await run.finished;
+	if (activeNavigation === run) activeNavigation = null;
 }
 
-async function cancelNavigation(run = activeNavigation) {
-	if (!run) {
-		setNavigationStatus("setOK", "No NavigateThroughPoses mission is active.");
+async function cancelNavigation() {
+	if (!activeNavigation) {
+		setNavigationStatus("setOK", "No survey mission is active.");
 		return;
 	}
-	if (run.cancelSent) return;
-	run.cancelRequested = true;
-	setNavigationStatus("setWarn", "Cancelling NavigateThroughPoses mission…");
-	if (!run.action) return;
-	run.cancelSent = true;
-	try {
-		await run.action.cancel();
-	} catch (error) {
-		if (activeNavigation === run) {
-			run.cancelRequested = false;
-			run.cancelSent = false;
-			setNavigationStatus("setError", `Could not cancel NavigateThroughPoses: ${error.message}`);
-		}
-	}
+	await requestMissionCancellation(activeNavigation);
 }
 
 function sendMessage(pointlist) {
@@ -547,7 +509,7 @@ function sendMessage(pointlist) {
 		} else {
 			const configuration = getPublishTopic();
 			if (!configuration) return;
-			endpointService.publish(configuration, path);
+			publishMissionPath(endpointConfigurationEditor, configuration, path, "Survey");
 			navigationStatus = null;
 			status.setOK();
 		}

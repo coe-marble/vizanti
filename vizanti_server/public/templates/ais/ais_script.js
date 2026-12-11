@@ -3,6 +3,7 @@ const { createEndpointConfiguration } = await import(`${base_url}/js/modules/end
 const { GUI_MESSAGE_TYPE } = await import(`${base_url}/js/modules/gui_messages.js`);
 const { geographicProjection } = await import(`${base_url}/js/modules/mission_georeference.js`);
 const { registerMapVesselLayer } = await import(`${base_url}/js/modules/map_vessel_selection.js`);
+const { openTargetNavigation } = await import(`${base_url}/js/modules/target_navigation.js`);
 const { settings } = await import(`${base_url}/js/modules/persistent.js`);
 const { Status } = await import(`${base_url}/js/modules/status.js`);
 const { getRegisteredVehicles } = await import(`${base_url}/js/modules/vehicle_selection.js`);
@@ -21,8 +22,12 @@ const colourMode = document.getElementById(`${widgetId}_colour_mode`);
 const lifecycle = new AbortController();
 const targets = new Map();
 const vesselLayer = registerMapVesselLayer({
-	getVessel: id => targets.get(id)?.vessel,
+	getVessel(id) {
+		const target = targets.get(id);
+		if (target && performance.now() - target.receivedAt < expirationSeconds * 1000) return target.vessel;
+	},
 	onSelectionChange: scheduleDraw,
+	setTarget: openTargetNavigation,
 });
 const messageType = GUI_MESSAGE_TYPE.AIS_POSITION_REPORT;
 const defaultTopic = "ais/position_report";
@@ -191,6 +196,7 @@ function connect() {
 				vesselName,
 				colourIndex: previous?.colourIndex ?? nextVesselColour(),
 				vessel: {
+					mmsi: report.mmsi,
 					name: vesselName || mmsi,
 					latitude: report.latitude,
 					longitude: report.longitude,
