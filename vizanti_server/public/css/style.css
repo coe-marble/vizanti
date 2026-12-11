@@ -1314,6 +1314,59 @@ li {
   background-color: transparent;
 }
 
+.map-object-details {
+	position: fixed;
+	z-index: 10000;
+	box-sizing: border-box;
+	width: min(290px, calc(100vw - 16px));
+	max-height: calc(100vh - 16px);
+	overflow: auto;
+	padding: 10px 12px;
+	color: var(--vizanti-text);
+	background: var(--vizanti-surface);
+	border: 1px solid var(--vizanti-border);
+	border-radius: var(--vizanti-panel-radius);
+	box-shadow: var(--vizanti-panel-shadow);
+	font-family: var(--vizanti-font);
+	overflow-wrap: anywhere;
+}
+
+.map-object-details header {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 6px;
+}
+
+.map-object-details-close {
+	padding: 0 6px;
+	color: inherit;
+	background: var(--vizanti-control-background);
+	border: 1px solid var(--vizanti-control-border);
+	border-radius: var(--vizanti-section-radius);
+	cursor: pointer;
+}
+
+.map-object-details dl {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 4px 10px;
+	margin: 0 0 8px;
+}
+
+.map-object-details dt {
+	color: var(--vizanti-text-muted);
+}
+
+.map-object-details dd {
+	margin: 0;
+}
+
+.map-object-details a {
+	color: var(--vizanti-info);
+}
+
 .robotmodel-adapter,
 .endpoint-configuration {
   margin: 12px 0;

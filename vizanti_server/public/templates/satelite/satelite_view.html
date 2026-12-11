@@ -6,3 +6,11 @@
   <div id="{uniqueID}_stop_goto_point_action" class="menu-item menu-item-disabled" aria-disabled="true">Stop</div>
   <div id="{uniqueID}_set_map_origin_action" class="menu-item menu-item-disabled" aria-disabled="true">Set Map Origin</div>
 </div>
+<section id="{uniqueID}_chart_details" class="map-object-details inputelement" aria-labelledby="{uniqueID}_chart_details_title"
+    data-preserve-vehicle-selection hidden>
+  <header>
+    <strong id="{uniqueID}_chart_details_title"></strong>
+    <button type="button" class="map-object-details-close" aria-label="Close chart details">×</button>
+  </header>
+  <div class="chart-details-content" aria-live="polite"></div>
+</section>

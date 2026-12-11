@@ -1,7 +1,22 @@
 import assert from 'assert';
 import { GUI_MESSAGE_TYPE, createBatteryState, createBool, createEmpty, createFloat, createGridCells, createImage, createImu, createMarkerArray, createOdometry, createOccupancyGrid, createPath, createPolygon, createPoseArray, createPoseWithCovariance, createRange, createTrigger } from '../../public/js/modules/gui_messages.js';
+import { createAisPositionReport } from '../../public/js/modules/gui_messages.js';
 
 describe('GUI messages', function () {
+	it('normalizes unavailable AIS measurements and rejects invalid positions', function () {
+		const report = createAisPositionReport({
+			mmsi: 238123456, latitude: 43.49, longitude: 16.4,
+			heading: 511, course: 0, speed: null, vesselName: " SOLARIS ",
+		});
+		assert.deepEqual(report, {
+			type: GUI_MESSAGE_TYPE.AIS_POSITION_REPORT,
+			mmsi: 238123456, latitude: 43.49, longitude: 16.4,
+			heading: null, course: 0, speed: null, vesselName: "SOLARIS",
+		});
+		assert.equal(createAisPositionReport({ ...report, latitude: 91 }), null);
+		assert.throws(() => { report.heading = 270; }, TypeError);
+	});
+
 	it('creates an immutable Float message', function () {
 		const message = createFloat(2.5);
 		assert.deepEqual(message, { type: GUI_MESSAGE_TYPE.FLOAT, value: 2.5 });

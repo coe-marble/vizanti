@@ -2,7 +2,13 @@ import '../../lib/roslib.min.js';
 import { rosbridge } from '../rosbridge.js';
 import { serverApi } from '../server_api.js';
 import { ENDPOINT_TYPE, assertAdapterContract } from './contract.js';
-import { GUI_MESSAGE_TYPE, createBatteryState, createBool, createEmpty, createFloat, createGridCells, createImage, createImu, createJoy, createLaserScan, createMarkerArray, createNavSatFix, createOdometry, createOccupancyGrid, createPath, createPointCloud, createPolygon, createPose, createPoseArray, createPoseStamped, createPoseWithCovariance, createRange, createTemperature, createTwist } from '../gui_messages.js';
+import {
+	GUI_MESSAGE_TYPE, createAisPositionReport, createBatteryState, createBool, createEmpty,
+	createFloat, createGridCells, createImage, createImu, createJoy, createLaserScan,
+	createMarkerArray, createNavSatFix, createOdometry, createOccupancyGrid, createPath,
+	createPointCloud, createPolygon, createPose, createPoseArray, createPoseStamped,
+	createPoseWithCovariance, createRange, createTemperature, createTwist,
+} from '../gui_messages.js';
 import { binaryToUint8Array } from './binary.js';
 import { binaryToBase64 } from './encoded_image.js';
 import { createRosTf } from './tf_ros.js';
@@ -541,6 +547,23 @@ const navigationTargetMappings = Object.freeze({
 	}),
 });
 
+const aisPositionMappings = Object.freeze({
+	"marble_ros2_interfaces/msg/AISPositionReport": Object.freeze({
+		fromNative(message) {
+			return createAisPositionReport({
+				mmsi: message.mmsi,
+				latitude: message.position?.latitude,
+				longitude: message.position?.longitude,
+				heading: message.heading,
+				course: message.course_over_ground,
+				speed: message.speed_over_ground,
+				vesselName: message.vessel_name,
+			});
+		},
+		toNative() { throw new TypeError("vizanti/AisPositionReport is read-only."); },
+	}),
+});
+
 function mappingsFor(guiMessageType) {
 	if (guiMessageType === GUI_MESSAGE_TYPE.NAVIGATION_TARGET) return navigationTargetMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.FLOAT) return floatMappings;
@@ -559,6 +582,7 @@ function mappingsFor(guiMessageType) {
 	if (guiMessageType === GUI_MESSAGE_TYPE.TWIST) return twistMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.JOY) return joyMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.NAV_SAT_FIX) return navSatFixMappings;
+	if (guiMessageType === GUI_MESSAGE_TYPE.AIS_POSITION_REPORT) return aisPositionMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.BATTERY_STATE) return batteryStateMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.POLYGON) return polygonMappings;
 	if (guiMessageType === GUI_MESSAGE_TYPE.IMAGE) return imageMappings;

@@ -1,5 +1,4 @@
 import { IndexedDatabase } from './database.js';
-import { imageToDataURL } from './util.js';
 
 const db = new IndexedDatabase('tile_data');
 await db.openDB();
@@ -20,6 +19,18 @@ async function dataToImage(data){
 		image.onerror = reject;
 		image.src = data;
 	})
+}
+
+async function downloadTile(url) {
+	const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+	if (!response.ok) throw new Error(`Tile request failed with HTTP ${response.status}`);
+	const blob = await response.blob();
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => resolve(reader.result);
+		reader.onerror = () => reject(reader.error);
+		reader.readAsDataURL(blob);
+	});
 }
 
 export async function exportDatabase(filename) {
@@ -65,92 +76,58 @@ export class Navsat {
 	constructor (){
 		this.tile_size = 256;
 		this.live_cache = {};
-		this.queue = new Set();
-
-		this.download_queue = new Set();
-		this.currently_downloading = new Set();
-
-		this.MAX_CONCURRENT_DOWNLOADS = 6;
-		this.loopRunning = false;
-
-		this.kickLoadLoop = async () => {
-			if (this.loopRunning)
-				return;
-
-			this.loopRunning = true;
-			while (this.queue.size > 0 || this.download_queue.size > 0) {
-
-				if (this.queue.size > 0) {
-					const dbChecks = Array.from(this.queue).map(async (tile_url) => {
-						if (this.live_cache[tile_url] !== undefined) {
-							this.queue.delete(tile_url);
-							return;
-						}
-						if (Boolean(await db.keyExists(tile_url))) {
-							const data = await db.getObject(tile_url);
-							this.live_cache[tile_url] = await dataToImage(data);
-							this.queue.delete(tile_url);
-							window.dispatchEvent(new Event("navsat_tilecache_updated"));
-							return;
-						}
-						this.download_queue.add(tile_url);
-						this.queue.delete(tile_url);
-					});
-					await Promise.all(dbChecks);
-				}
-
-				const slots = this.MAX_CONCURRENT_DOWNLOADS - this.currently_downloading.size;
-				if (slots > 0) {
-					const pending = Array.from(this.download_queue).filter(url => !this.currently_downloading.has(url)).slice(0, slots);
-					for (const tile_url of pending) {
-						this.currently_downloading.add(tile_url);
-						this.attemptDownload(tile_url);
-					}
-				}
-
-				// yield to the event loop between batches so we don't block rendering
-				await new Promise(resolve => setTimeout(resolve, 0));
-			}
-
-			this.loopRunning = false;
-		};
+		this.visibleTiles = new Map();
+		this.loadingTiles = new Map();
+		this.retryAfter = new Map();
 	}
 
-	async attemptDownload(tile_url, attempt = 0) {
-		const MAX_ATTEMPTS = 3;
-		const timeout = new Promise(resolve => setTimeout(() => resolve(undefined), 4000));
-		const data = await Promise.race([imageToDataURL(tile_url), timeout]);
-
-		if (data) {
-			await db.setObject(tile_url, data);
-			this.live_cache[tile_url] = await dataToImage(data);
-			this.download_queue.delete(tile_url);
-			this.currently_downloading.delete(tile_url);
-			window.dispatchEvent(new Event("navsat_tilecache_updated"));
-			return;
-		}
-
-		if (attempt < MAX_ATTEMPTS - 1) {
-			setTimeout(() => this.attemptDownload(tile_url, attempt + 1), 1000 * (attempt + 1));
+	setVisibleTiles(widget, tiles) {
+		if (tiles.size) {
+			this.visibleTiles.set(widget, tiles);
 		} else {
-			// give up, remove from all queues so it can be re-enqueued
-			this.download_queue.delete(tile_url);
-			this.currently_downloading.delete(tile_url);
+			this.visibleTiles.delete(widget);
+		}
+		this.loadVisibleTiles();
+	}
+
+	loadVisibleTiles() {
+		const now = Date.now();
+		let depthRequests = [...this.loadingTiles.values()].filter(Boolean).length;
+		for (const tiles of this.visibleTiles.values()) {
+			for (const [url, depthTile] of tiles) {
+				if (this.loadingTiles.size >= 6) return;
+				if (depthTile && depthRequests >= 2) continue;
+				if (this.live_cache[url] || this.loadingTiles.has(url) || this.retryAfter.get(url) > now) continue;
+				this.loadingTiles.set(url, depthTile);
+				if (depthTile) depthRequests++;
+				void this.loadTile(url);
+			}
 		}
 	}
 
-	enqueue(keyurl) {
-		if (this.live_cache[keyurl] !== undefined || this.queue.has(keyurl) || this.download_queue.has(keyurl) || this.currently_downloading.has(keyurl))
-			return;
-
-		this.queue.add(keyurl);
-		this.kickLoadLoop();
-	}
-
-	clear_queue() {
-		this.queue = new Set();
-		this.download_queue = new Set();
-		this.currently_downloading = new Set();
+	async loadTile(url) {
+		try {
+			const cached = await db.getObject(url).catch(() => undefined);
+			// A DB lookup may finish after the viewport changes. Skip the network
+			// request if no widget still needs the tile.
+			if (!cached && ![...this.visibleTiles.values()].some(tiles => tiles.has(url))) return;
+			const data = cached ?? await downloadTile(url);
+			this.live_cache[url] = await dataToImage(data);
+			this.retryAfter.delete(url);
+			window.dispatchEvent(new Event("navsat_tilecache_updated"));
+			if (!cached) void db.setObject(url, data).catch(() => {});
+		} catch {
+			const retryDelay = 10000;
+			const retryAt = Date.now() + retryDelay;
+			this.retryAfter.set(url, retryAt);
+			setTimeout(() => {
+				if (this.retryAfter.get(url) === retryAt) this.retryAfter.delete(url);
+				this.loadVisibleTiles();
+			}, retryDelay);
+		} finally {
+			this.loadingTiles.delete(url);
+			this.loadVisibleTiles();
+		}
 	}
 
 	//https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames

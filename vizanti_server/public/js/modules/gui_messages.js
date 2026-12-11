@@ -21,6 +21,7 @@ export const GUI_MESSAGE_TYPE = Object.freeze({
 	TWIST: "vizanti/Twist",
 	JOY: "vizanti/Joy",
 	NAV_SAT_FIX: "vizanti/NavSatFix",
+	AIS_POSITION_REPORT: "vizanti/AisPositionReport",
 	BATTERY_STATE: "vizanti/BatteryState",
 	POLYGON: "vizanti/Polygon",
 	MARKER_ARRAY: "vizanti/MarkerArray",
@@ -268,6 +269,20 @@ export function createNavSatFix({
 		altitude,
 		positionCovariance: Object.freeze([...positionCovariance]),
 		positionCovarianceType,
+	});
+}
+
+export function createAisPositionReport({ mmsi, latitude, longitude, heading, course, speed, vesselName }) {
+	if (!Number.isInteger(mmsi) || mmsi < 1 || mmsi > 999999999
+		|| !Number.isFinite(latitude) || Math.abs(latitude) > 90
+		|| !Number.isFinite(longitude) || Math.abs(longitude) > 180) return null;
+
+	const bearing = value => Number.isFinite(value) && value >= 0 && value < 360 ? value : null;
+	return Object.freeze({
+		type: GUI_MESSAGE_TYPE.AIS_POSITION_REPORT,
+		mmsi, latitude, longitude, heading: bearing(heading), course: bearing(course),
+		speed: Number.isFinite(speed) && speed >= 0 ? speed : null,
+		vesselName: typeof vesselName === "string" ? vesselName.trim() : "",
 	});
 }
 

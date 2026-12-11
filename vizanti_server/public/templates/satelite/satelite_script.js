@@ -1,4 +1,4 @@
-const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
+const { bindContextAction, isTouchTap } = await import(`${base_url}/js/modules/input_gestures.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -8,6 +8,7 @@ let navsatModule = await import(`${base_url}/js/modules/navsat.js`);
 let StatusModule = await import(`${base_url}/js/modules/status.js`);
 let vehicleSelectionModule = await import(`${base_url}/js/modules/vehicle_selection.js`);
 let georeferenceModule = await import(`${base_url}/js/modules/mission_georeference.js`);
+const chartModule = await import(`${base_url}/js/modules/openseamap.js`);
 
 let view = viewModule.view;
 let endpointService = endpointServiceModule.endpointService;
@@ -24,8 +25,10 @@ let status = new Status(
 	document.getElementById("{uniqueID}_status")
 );
 
-let copyright = "© OpenStreetMap";
-let server_url = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const openStreetMapTiles = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const satelliteTiles = "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}";
+const sportTiles = "https://tiles.openseamap.org/sport/{z}/{x}/{y}.png";
+let server_url = openStreetMapTiles;
 let zoomLevel = 12;
 
 let endpointConfiguration = null;
@@ -42,7 +45,6 @@ let gotoTopicEndpointConfigurationEditor;
 const navSatFixMessageType = guiMessages.GUI_MESSAGE_TYPE.NAV_SAT_FIX;
 let mapSubscription = undefined;
 let map_fix = undefined;
-let fix_data = undefined;
 let enu_origin = undefined;
 let enuToScreenMat = undefined;
 let last_fix_key = undefined;
@@ -52,6 +54,21 @@ let preserveStatusThroughNextDraw = false;
 const icon = document.getElementById("{uniqueID}_icon").getElementsByTagName('img')[0];
 
 const tileServerString = document.getElementById('{uniqueID}_tileserver');
+const chartLayerSettings = document.getElementById('{uniqueID}_openseamap_layers');
+const chartLayerStatus = document.getElementById('{uniqueID}_chart_layer_status');
+const chartControls = [...chartLayerSettings.querySelectorAll("[data-chart-layer]")];
+const chartOptions = Object.fromEntries(chartControls.map(control => [
+	control.dataset.chartLayer, control.type === "checkbox" ? control.checked : control.value,
+]));
+const harbourLayer = { key: null, points: [], error: "", request: null };
+const wikipediaLayer = { key: null, points: [], error: "", request: null };
+const chartPointHits = [];
+const chartHitRadius = 16;
+const seamarkMatchRadiusMeters = 35;
+const renderedSeamarkTiles = [];
+const seamarkHitCanvas = document.createElement("canvas");
+seamarkHitCanvas.width = seamarkHitCanvas.height = chartHitRadius * 2 + 1;
+const seamarkHitContext = seamarkHitCanvas.getContext("2d", { willReadFrequently: true });
 const opacitySlider = document.getElementById('{uniqueID}_opacity');
 const opacityValue = document.getElementById('{uniqueID}_opacity_value');
 const smoothingCheckbox = document.getElementById('{uniqueID}_smoothing');
@@ -75,11 +92,15 @@ const gotoTopicOptions = document.getElementById("{uniqueID}_goto_topic_options"
 const gotoEndpointHeading = document.getElementById("{uniqueID}_goto_endpoint_heading");
 const gotoTopicEndpointConfigurationContainer = document.getElementById("{uniqueID}_goto_topic_endpoint_configuration");
 const contextMenu = document.getElementById("{uniqueID}_context_menu");
+const chartDetails = document.getElementById("{uniqueID}_chart_details");
+const chartDetailsTitle = document.getElementById("{uniqueID}_chart_details_title");
+const chartDetailsContent = chartDetails.querySelector(".chart-details-content");
 const mapPointer = document.getElementById("{uniqueID}_map_pointer");
 const gotoPointAction = document.getElementById("{uniqueID}_goto_point_action");
 const stopGotoPointAction = document.getElementById("{uniqueID}_stop_goto_point_action");
 const setMapOriginAction = document.getElementById("{uniqueID}_set_map_origin_action");
 let contextMenuLocksMapInput = false;
+let chartDetailsRequest;
 
 contextMenu.addEventListener("mousedown", (event) => event.stopPropagation());
 contextMenu.addEventListener("touchstart", (event) => event.stopPropagation());
@@ -222,6 +243,7 @@ function setOpacityText(val){
 opacitySlider.addEventListener('input', function () {
 	setOpacityText(this.value);
 	saveSettings();
+	scheduleDraw();
 	window.dispatchEvent(new Event("map_georeference_changed"));
 });
 
@@ -232,15 +254,41 @@ ignoreRotationCheckbox.addEventListener('change', () => {
 	window.dispatchEvent(new Event("map_georeference_changed"));
 });
 
-tileServerString.addEventListener('input', function () {
-	server_url = this.value;
+function isOpenSeaMap() {
+	return /^https?:\/\/(?:[a-z0-9-]+\.)?openseamap\.org\/seamark\//i.test(server_url);
+}
 
-	if(server_url.includes("tile.openstreetmap.org"))
-		copyright = "© OpenStreetMap";
-	else
-		copyright = "";
+function resetPointLayer(layer) {
+	layer.request?.abort();
+	Object.assign(layer, { key: null, points: [], error: "", request: null });
+}
 
+function updateChartLayerSettings() {
+	closeChartDetails();
+	chartPointHits.length = 0;
+	renderedSeamarkTiles.length = 0;
+	const enabled = isOpenSeaMap();
+	chartLayerSettings.style.display = enabled ? "" : "none";
+	if (!enabled || !chartOptions.harbours) resetPointLayer(harbourLayer);
+	if (!enabled || !chartOptions.wikipedia) resetPointLayer(wikipediaLayer);
+}
+
+for (const control of chartControls) {
+	control.addEventListener("change", () => {
+		chartOptions[control.dataset.chartLayer] = control.type === "checkbox" ? control.checked : control.value;
+		updateChartLayerSettings();
+		saveSettings();
+		scheduleDraw();
+	});
+}
+
+tileServerString.addEventListener('change', function () {
+	const url = this.value.trim();
+	if (!url || url === server_url) return;
+	server_url = url;
+	updateChartLayerSettings();
 	saveSettings();
+	scheduleDraw();
 });
 
 //dirty hack to show entire datalist when dropdown is clicked
@@ -259,6 +307,20 @@ tileServerString.addEventListener('blur', function () {
 });
 
 let drawPending = false;
+let requestedTiles = new Map();
+let tileRequestTimer;
+
+function updateTileRequests(tiles) {
+	if (requestedTiles.size === tiles.size
+		&& [...tiles.keys()].every(url => requestedTiles.has(url))) return;
+	requestedTiles = tiles;
+	clearTimeout(tileRequestTimer);
+	navsat.setVisibleTiles("{uniqueID}", new Map());
+	// Render cached tiles during a zoom gesture and request the settled view.
+	if (tiles.size) {
+		tileRequestTimer = setTimeout(() => navsat.setVisibleTiles("{uniqueID}", tiles), 120);
+	}
+}
 function setDrawStatusOK(){
 	if (!preserveStatusThroughNextDraw) {
 		status.setOK();
@@ -298,12 +360,16 @@ if(settings.hasOwnProperty("{uniqueID}")){
 	gotoActionEndpointConfiguration = loaded_data.goto_action_endpoint_configuration || defaultGotoActionConfiguration();
 	useGotoAction = loaded_data.use_goto_action === true;
 	useManualFix = loaded_data.use_manual_fix === true;
-	server_url = loaded_data.server_url;
-
-	if(server_url.includes("tile.openstreetmap.org"))
-		copyright = "© OpenStreetMap";
-	else
-		copyright = "";
+	server_url = loaded_data.server_url || openStreetMapTiles;
+	for (const control of chartControls) {
+		const key = control.dataset.chartLayer;
+		const saved = loaded_data.openseamap_layers?.[key];
+		if (control.type === "checkbox" && typeof saved === "boolean") {
+			control.checked = chartOptions[key] = saved;
+		} else if (control.type !== "checkbox" && [...control.options].some(option => option.value === saved)) {
+			control.value = chartOptions[key] = saved;
+		}
+	}
 
 	tileServerString.value = server_url;
 	manualOrigin = loaded_data.manual_origin ?? null;
@@ -330,6 +396,7 @@ if(settings.hasOwnProperty("{uniqueID}")){
 }else{
 	saveSettings();
 }
+updateChartLayerSettings();
 
 function saveSettings(){
 	settings["{uniqueID}"] = {
@@ -340,6 +407,7 @@ function saveSettings(){
 		use_manual_fix: useManualFix,
 		manual_origin: manualOrigin,
 		server_url: server_url,
+		openseamap_layers: { ...chartOptions },
 		opacity: opacitySlider.value,
 		smoothing: smoothingCheckbox.checked,
 		ignore_rotation: ignoreRotationCheckbox.checked,
@@ -377,11 +445,11 @@ function centerViewOnFix(){
 	view.sendUpdateEvent();
 }
 
-function findParentTile(x, y, z, maxLevelsUp = 4) {
+function findParentTile(urlTemplate, x, y, z, maxLevelsUp = 4) {
 	for (let dz = 1; dz <= maxLevelsUp && (z - dz) >= 0; dz++) {
 		const parentX = x >> dz;
 		const parentY = y >> dz;
-		const parentURL = server_url.replace("{z}", z - dz).replace("{x}", parentX).replace("{y}", parentY);
+		const parentURL = urlTemplate.replace("{z}", z - dz).replace("{x}", parentX).replace("{y}", parentY);
 		const parentImage = navsat.live_cache[parentURL];
 		if (parentImage && parentImage.complete) {
 			const regionSize = navsat.tile_size >> dz; // size of our tile's region within the parent
@@ -398,7 +466,7 @@ function findParentTile(x, y, z, maxLevelsUp = 4) {
 // the newly requested tile. Draw available children in that case so an LOD
 // transition never leaves the map blank while the lower-resolution tile is
 // read from the cache or downloaded.
-function findChildTiles(x, y, z, maxLevelsDown = 4) {
+function findChildTiles(urlTemplate, x, y, z, maxLevelsDown = 4) {
 	for (let dz = 1; dz <= maxLevelsDown && (z + dz) <= 19; dz++) {
 		const scale = 1 << dz;
 		const childZoom = z + dz;
@@ -410,7 +478,7 @@ function findChildTiles(x, y, z, maxLevelsDown = 4) {
 				const tileY = y * scale + childY;
 				const maxTile = (1 << childZoom) - 1;
 				const wrappedX = ((tileX % (maxTile + 1)) + (maxTile + 1)) % (maxTile + 1);
-				const tileURL = server_url
+				const tileURL = urlTemplate
 					.replace("{z}", childZoom)
 					.replace("{x}", wrappedX)
 					.replace("{y}", tileY);
@@ -428,10 +496,9 @@ function findChildTiles(x, y, z, maxLevelsDown = 4) {
 	return [];
 }
 
-// Per-frame cache of tile corner ENU positions (corners are shared between
-// neighbouring tiles, so this saves ~4x the trig). Cleared at the start of
-// every drawTiles() pass, so it can never go stale w.r.t. the ENU origin.
+// Adjacent tiles share ENU corners. Clear them when the datum changes.
 const cornerCache = new Map();
+const screenQuads = new Map();
 function tileCornerEnu(x, y, z){
 	const key = x + "," + y + "," + z;
 	let v = cornerCache.get(key);
@@ -459,7 +526,7 @@ function tileCornerEnu(x, y, z){
 // hide antialiasing hairlines along the internal diagonal and between tiles.
 // The affine itself is fitted to the exact (un-inflated) corners so geometry
 // stays exact; the inflated rim just shows a sliver of extrapolated texture.
-function drawImageTriangle(img, su0, sv0, su1, sv1, su2, sv2, p0, p1, p2) {
+function drawImageTriangle(img, su0, sv0, su1, sv1, su2, sv2, p0, p1, p2, context) {
 	const cx = (p0.x + p1.x + p2.x) / 3;
 	const cy = (p0.y + p1.y + p2.y) / 3;
 	const GROW = 1.1; // px
@@ -484,17 +551,17 @@ function drawImageTriangle(img, su0, sv0, su1, sv1, su2, sv2, p0, p1, p2) {
 	const e = p0.x - a * su0 - c * sv0;
 	const f = p0.y - b * su0 - d * sv0;
 
-	ctx.save();
-	ctx.setTransform(1, 0, 0, 1, 0, 0);
-	ctx.beginPath();
-	ctx.moveTo(q0.x, q0.y);
-	ctx.lineTo(q1.x, q1.y);
-	ctx.lineTo(q2.x, q2.y);
-	ctx.closePath();
-	nativeClip.call(ctx);
-	ctx.setTransform(a, b, c, d, e, f);
-	ctx.drawImage(img, 0, 0);
-	ctx.restore();
+	context.save();
+	context.setTransform(1, 0, 0, 1, 0, 0);
+	context.beginPath();
+	context.moveTo(q0.x, q0.y);
+	context.lineTo(q1.x, q1.y);
+	context.lineTo(q2.x, q2.y);
+	context.closePath();
+	nativeClip.call(context);
+	context.setTransform(a, b, c, d, e, f);
+	context.drawImage(img, 0, 0);
+	context.restore();
 }
 
 // Draw an image (or a sub-rectangle of it) onto an arbitrary screen-space
@@ -503,9 +570,10 @@ function drawImageTriangle(img, su0, sv0, su1, sv1, su2, sv2, p0, p1, p2) {
 // Because all four corners are mapped exactly (no parallelogram extrapolation
 // of SE), adjacent tiles share identical corner positions and identical edge
 // chords, so the tile mosaic is gap-free at every zoom level by construction.
-function drawImageQuad(img, sx, sy, sw, sh, pNW, pNE, pSW, pSE) {
-	drawImageTriangle(img, sx, sy, sx + sw, sy, sx, sy + sh, pNW, pNE, pSW);
-	drawImageTriangle(img, sx + sw, sy, sx + sw, sy + sh, sx, sy + sh, pNE, pSE, pSW);
+function drawImageQuad(img, sx, sy, sw, sh, quad, context = ctx) {
+	const [pNW, pNE, pSW, pSE] = quad;
+	drawImageTriangle(img, sx, sy, sx + sw, sy, sx, sy + sh, pNW, pNE, pSW, context);
+	drawImageTriangle(img, sx + sw, sy, sx + sw, sy + sh, sx, sy + sh, pNE, pSE, pSW, context);
 }
 
 function tileScreenQuad(x, y, z, inflate = true) {
@@ -534,51 +602,45 @@ function tileScreenQuad(x, y, z, inflate = true) {
 	});
 }
 
-function drawTileImage(image, x, y, z, sx = 0, sy = 0, sw = undefined, sh = undefined) {
-	const [pNW, pNE, pSW, pSE] = tileScreenQuad(x, y, z);
-	const width = sw ?? (image.naturalWidth || navsat.tile_size);
-	const height = sh ?? (image.naturalHeight || navsat.tile_size);
-	drawImageQuad(image, sx, sy, width, height, pNW, pNE, pSW, pSE);
+function drawTileImage(image, x, y, z, { sx = 0, sy = 0, size, seamarks = false } = {}) {
+	const key = `${z}/${x}/${y}`;
+	let quad = screenQuads.get(key);
+	if (!quad) {
+		quad = tileScreenQuad(x, y, z);
+		screenQuads.set(key, quad);
+	}
+	const width = size ?? image.naturalWidth;
+	const height = size ?? image.naturalHeight;
+	if (seamarks) renderedSeamarkTiles.push({ image, sx, sy, width, height, quad });
+	drawImageQuad(image, sx, sy, width, height, quad);
 }
 
-function drawTile(i, j, tempZoomLevel, maxtile) {
-	const tx = fix_data.tilePos.x + i;
-	const ty = fix_data.tilePos.y + j;
-
-	// web mercator never wraps vertically — skip out-of-range rows instead
-	if (ty < 0 || ty > maxtile)
-		return;
-
+function drawTile(urlTemplate, tx, ty, zoom, tiles, { overlay, depthTile, seamarks }) {
 	// proper positive modulo for horizontal antimeridian wrap (any negative tx)
-	const wrappedX = ((tx % (maxtile + 1)) + (maxtile + 1)) % (maxtile + 1);
+	const tileCount = 1 << zoom;
+	const wrappedX = ((tx % tileCount) + tileCount) % tileCount;
 
-	const tileURL = server_url.replace("{z}", tempZoomLevel).replace("{x}", wrappedX).replace("{y}", ty);
-	let tileImage = navsat.live_cache[tileURL];
-	let parentCrop = null;
-
-	if (!tileImage || !tileImage.complete) {
-		navsat.enqueue(tileURL);
-		parentCrop = findParentTile(wrappedX, ty, tempZoomLevel);
-		if (!parentCrop)
-			tileImage = placeholder;
+	const tileURL = urlTemplate.replace("{z}", zoom).replace("{x}", wrappedX).replace("{y}", ty);
+	tiles.set(tileURL, depthTile);
+	const tileImage = navsat.live_cache[tileURL];
+	if (tileImage?.complete) {
+		drawTileImage(tileImage, tx, ty, zoom, { seamarks });
+		return;
 	}
 
-	// Map the image onto the exact quadrilateral. The SE corner is no longer
-	// extrapolated as a parallelogram (NE + SW - NW) — the tile footprint in a
-	// tangent plane is a trapezoid, and that extrapolation is what produced
-	// the triangular gaps between the bottom corners of adjacent tiles when
-	// zoomed far out.
-	if (parentCrop){
-		drawTileImage(parentCrop.image, tx, ty, tempZoomLevel, parentCrop.srcX, parentCrop.srcY, parentCrop.srcSize, parentCrop.srcSize);
+	const parent = findParentTile(urlTemplate, wrappedX, ty, zoom, depthTile ? 6 : 4);
+	if (parent) {
+		drawTileImage(parent.image, tx, ty, zoom, {
+			sx: parent.srcX, sy: parent.srcY, size: parent.srcSize, seamarks,
+		});
+		return;
 	}
-	else {
-		drawTileImage(tileImage, tx, ty, tempZoomLevel);
 
-		if (tileImage === placeholder) {
-			for (const child of findChildTiles(tx, ty, tempZoomLevel)) {
-				drawTileImage(child.image, child.x, child.y, child.z);
-			}
-		}
+	if (!overlay && placeholder.complete && placeholder.naturalWidth) {
+		drawTileImage(placeholder, tx, ty, zoom);
+	}
+	for (const child of findChildTiles(urlTemplate, tx, ty, zoom, overlay ? 2 : 4)) {
+		drawTileImage(child.image, child.x, child.y, child.z, { seamarks });
 	}
 }
 
@@ -600,6 +662,145 @@ function getEnuToScreenMatrix(frame) {
 	};
 }
 
+function chartPointToScreen(latitude, longitude) {
+	const point = Navsat.llaToEnu(latitude, longitude, undefined, enu_origin);
+	const { a, b, c, d, e, f } = enuToScreenMat;
+	return { x: a * point.x + b * point.y + e, y: c * point.x + d * point.y + f };
+}
+
+function chartBounds(corners) {
+	const reference = corners[0].longitude;
+	const longitudes = corners.map(({ longitude }) => longitudeNear(longitude, reference));
+	const latitudes = corners.map(({ latitude }) => latitude);
+	return {
+		west: Math.min(...longitudes), east: Math.max(...longitudes),
+		south: Math.min(...latitudes), north: Math.max(...latitudes),
+	};
+}
+
+function longitudeNear(longitude, reference) {
+	return longitude + 360 * Math.round((reference - longitude) / 360);
+}
+
+function drawCoordinateGrid(bounds) {
+	const { west, east, south, north } = bounds;
+	const target = Math.max(east - west, north - south) / 6;
+	const increments = [0.0001, 0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 45, 90];
+	const spacing = increments.find(value => value >= target) ?? 90;
+	function line(start, end, project) {
+		for (let segment = 0; segment <= 12; segment++) {
+			const point = project(start + (end - start) * segment / 12);
+			if (segment === 0) ctx.moveTo(point.x, point.y);
+			else ctx.lineTo(point.x, point.y);
+		}
+	}
+
+	ctx.save();
+	ctx.strokeStyle = "rgba(60, 130, 170, 0.65)";
+	ctx.lineWidth = 1;
+	ctx.beginPath();
+	for (let longitude = Math.ceil(west / spacing) * spacing; longitude <= east; longitude += spacing) {
+		line(south, north, latitude => chartPointToScreen(latitude, longitude));
+	}
+	for (let latitude = Math.ceil(south / spacing) * spacing; latitude <= north; latitude += spacing) {
+		line(west, east, longitude => chartPointToScreen(latitude, longitude));
+	}
+	ctx.stroke();
+	ctx.restore();
+}
+
+function drawChartCompass() {
+	const length = Math.hypot(enuToScreenMat.b, enuToScreenMat.d);
+	if (!length) return;
+	const x = canvas.width - 35;
+	const y = 35;
+	const northX = enuToScreenMat.b / length;
+	const northY = enuToScreenMat.d / length;
+	ctx.save();
+	ctx.beginPath();
+	ctx.arc(x, y, 25, 0, 2 * Math.PI);
+	ctx.fillStyle = "#182634dd";
+	ctx.fill();
+	ctx.beginPath();
+	ctx.moveTo(x + northX * 14, y + northY * 14);
+	ctx.lineTo(x - northX * 8 - northY * 5, y - northY * 8 + northX * 5);
+	ctx.lineTo(x - northX * 8 + northY * 5, y - northY * 8 - northX * 5);
+	ctx.closePath();
+	ctx.fillStyle = "white";
+	ctx.fill();
+	ctx.font = "bold 10px sans-serif";
+	ctx.textAlign = "center";
+	ctx.textBaseline = "middle";
+	ctx.fillText("N", x + northX * 19, y + northY * 19);
+	ctx.restore();
+}
+
+function requestChartPoints(layer, key, load) {
+	if (layer.key === key) return;
+	resetPointLayer(layer);
+	const request = new AbortController();
+	layer.key = key;
+	layer.request = request;
+	void load(request.signal).then(points => {
+		if (!request.signal.aborted) layer.points = points;
+	}).catch(() => {
+		if (!request.signal.aborted) layer.error = "Source unavailable";
+	}).finally(() => {
+		if (!request.signal.aborted && canvas.isConnected) scheduleDraw();
+	});
+}
+
+function drawChartPoints(points, bounds, marker, color) {
+	ctx.save();
+	ctx.font = "12px sans-serif";
+	ctx.textBaseline = "middle";
+	for (const feature of points) {
+		const { latitude, longitude, name } = feature;
+		const localLongitude = longitudeNear(longitude, bounds.west);
+		if (latitude < bounds.south || latitude > bounds.north
+			|| localLongitude < bounds.west || localLongitude > bounds.east) continue;
+		const point = chartPointToScreen(latitude, longitude);
+		chartPointHits.push({ ...point, feature });
+		ctx.beginPath();
+		ctx.arc(point.x, point.y, 7, 0, 2 * Math.PI);
+		ctx.fillStyle = color;
+		ctx.fill();
+		ctx.fillStyle = "white";
+		ctx.fillText(marker, point.x - 4, point.y);
+		if (name && zoomLevel >= 13) {
+			ctx.strokeStyle = "#20272f";
+			ctx.lineWidth = 3;
+			ctx.strokeText(name, point.x + 10, point.y);
+			ctx.fillText(name, point.x + 10, point.y);
+		}
+	}
+	ctx.restore();
+}
+
+function drawChartDetails(bounds) {
+	const messages = [];
+	if (chartOptions.grid) drawCoordinateGrid(bounds);
+	if (chartOptions.harbours) {
+		requestChartPoints(harbourLayer, "world", chartModule.getHarbours);
+		drawChartPoints(harbourLayer.points, bounds, "⚓", "#17658b");
+		if (harbourLayer.error) messages.push("Harbours unavailable");
+	}
+	if (chartOptions.wikipedia && zoomLevel >= 12) {
+		const center = Navsat.coordToTile((bounds.west + bounds.east) / 2, (bounds.south + bounds.north) / 2, 12);
+		const tileX = ((center.x % 4096) + 4096) % 4096;
+		const location = Navsat.tileToCoord(tileX + 0.5, center.y + 0.5, 12);
+		requestChartPoints(wikipediaLayer, `${tileX}/${center.y}`,
+			signal => chartModule.getWikipediaPlaces(location, signal));
+		drawChartPoints(wikipediaLayer.points, bounds, "W", "#343b50");
+		if (wikipediaLayer.error) messages.push("Wikipedia places unavailable");
+	} else if (chartOptions.wikipedia) {
+		messages.push("Zoom in to see Wikipedia places");
+	}
+	if (chartOptions.compass) drawChartCompass();
+	chartLayerStatus.hidden = messages.length === 0;
+	chartLayerStatus.textContent = messages.join(" · ");
+}
+
 //Rendering
 async function drawTiles(){
 
@@ -607,29 +808,28 @@ async function drawTiles(){
     const hei = canvas.height;
 
 	ctx.clearRect(0, 0, wid, hei);
+	chartPointHits.length = 0;
+	renderedSeamarkTiles.length = 0;
 	ctx.globalAlpha = 1.0;
 	ctx.imageSmoothingEnabled = smoothingCheckbox.checked;
 
-	if(!map_fix){
+	if (!canvas.isConnected || !map_fix || !refreshMapFixFrame()) {
+		updateTileRequests(new Map());
 		return;
 	}
-	if (!refreshMapFixFrame()) return;
 
 	if(opacitySlider.value == 0.0){
+		updateTileRequests(new Map());
 		setDrawStatusOK();
 		return;
 	}
 
-	let	tempZoomLevel = Math.round(Math.log2(view.scale)+17);
-	tempZoomLevel = clamp(tempZoomLevel, 7, 19);
-	if(tempZoomLevel != zoomLevel){
-		zoomLevel = tempZoomLevel;
-		updateFixData();
-	}
+	zoomLevel = clamp(Math.round(Math.log2(view.scale) + 17), 7, 19);
 
 	// Compute the affine transform once for all tile corners in this draw.
 	const frame = map_fix.frame;
 	enuToScreenMat = getEnuToScreenMatrix(frame);
+	screenQuads.clear();
 
 	const corners = [
 		{ x: 0, y: 0, z: 0 },
@@ -664,51 +864,81 @@ async function drawTiles(){
 		return Navsat.enuGroundToLla(local.x, local.y, enu_origin);
 	});
 
-	// Convert the corners to tile coordinates (exact mercator)
-	const cornerTileCoords = cornerCoords.map((coord) =>
-		Navsat.coordToTile(coord.longitude, coord.latitude, tempZoomLevel)
-	);
-
-	// Calculate the range of tiles to cover the screen
-	const minX = Math.min(...cornerTileCoords.map((coord) => coord.x)) - fix_data.tilePos.x - 1;
-	const maxX = Math.max(...cornerTileCoords.map((coord) => coord.x)) - fix_data.tilePos.x + 1;
-	const minY = Math.min(...cornerTileCoords.map((coord) => coord.y)) - fix_data.tilePos.y - 1;
-	const maxY = Math.max(...cornerTileCoords.map((coord) => coord.y)) - fix_data.tilePos.y + 1;
-
-	//draw tiles in concentric circles, starting from the center of the screen
-	const matrixWidth = (maxX - minX)+2;
-	const matrixHeight = (maxY - minY)+2;
-	const centerX = Math.round((maxX+minX)/2);
-	const centerY = Math.round((maxY+minY)/2)-1;
-	const maxtile = Math.pow(2, tempZoomLevel) - 1;
-
-	let x = 0;
-	let y = 0;
-	let dx = 0;
-	let dy = -1;
-
-	const maxDimension = Math.max(matrixWidth, matrixHeight);
-	for (let i = 0; i < maxDimension ** 2; i++) {
-		if (-matrixWidth / 2 < x && x <= matrixWidth / 2 && -matrixHeight / 2 < y && y <= matrixHeight / 2) {
-			drawTile(centerX+x, centerY+y, tempZoomLevel, maxtile);
+	const bounds = chartBounds(cornerCoords);
+	const tiles = new Map();
+	const coverage = new Map();
+	function drawLayer(urlTemplate, { overlay = false, maxZoom = 19, depthTile = false, seamarks = false } = {}) {
+		const zoom = Math.min(zoomLevel, maxZoom);
+		let coordinates = coverage.get(zoom);
+		if (!coordinates) {
+			// Longitude can extend past 180° so the viewport stays continuous
+			// across the antimeridian. Wrap only when building each request.
+			const limit = 85.05112878;
+			const nw = Navsat.coordToTile(bounds.west, clamp(bounds.north, -limit, limit), zoom);
+			const se = Navsat.coordToTile(bounds.east, clamp(bounds.south, -limit, limit), zoom);
+			const centerX = (nw.x + se.x) / 2;
+			const centerY = (nw.y + se.y) / 2;
+			const maxY = (1 << zoom) - 1;
+			coordinates = [];
+			for (let y = Math.max(0, nw.y - 1); y <= Math.min(maxY, se.y + 1); y++) {
+				for (let x = nw.x - 1; x <= se.x + 1; x++) {
+					coordinates.push({ x, y, distance: (x - centerX) ** 2 + (y - centerY) ** 2 });
+				}
+			}
+			coordinates.sort((a, b) => a.distance - b.distance);
+			coverage.set(zoom, coordinates);
 		}
-		if (x === y || (x < 0 && x === -y) || (x > 0 && x === 1 - y)) {
-			[dx, dy] = [-dy, dx];
+		for (const { x, y } of coordinates) {
+			drawTile(urlTemplate, x, y, zoom, tiles, { overlay, depthTile, seamarks });
 		}
-		x += dx;
-		y += dy;
 	}
+
+	const chartEnabled = isOpenSeaMap();
+	const baseTiles = chartEnabled
+		? { street: openStreetMapTiles, satellite: satelliteTiles, none: "" }[chartOptions.basemap]
+		: server_url;
+	if (baseTiles) drawLayer(baseTiles);
+	if (chartEnabled) {
+		const depthTiles = layer => `${base_url}/api/openseamap/${layer}/{z}/{x}/{y}.png`;
+		const depthLayer = { overlay: true, depthTile: true };
+		if (chartOptions.gebco) {
+			ctx.globalAlpha = 0.55;
+			// Use cached parents during zooming and render GEBCO at the
+			// settled zoom to avoid stretching its shaded coastline.
+			drawLayer(depthTiles("gebco"), depthLayer);
+			ctx.globalAlpha = 1.0;
+		}
+		const surveyLayer = { ...depthLayer, maxZoom: 17 };
+		if (chartOptions.contours) drawLayer(depthTiles("contours"), surveyLayer);
+		if (chartOptions.soundings !== "off") drawLayer(depthTiles(chartOptions.soundings), surveyLayer);
+		if (chartOptions.sport) drawLayer(sportTiles, { overlay: true });
+		if (chartOptions.seamarks) drawLayer(server_url, { overlay: true, seamarks: true });
+	}
+	updateTileRequests(tiles);
 
 	//transform reset
 	ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-	if(copyright != ""){
+	if (chartEnabled) drawChartDetails(bounds);
+
+	const credits = [];
+	if (baseTiles.includes("tile.openstreetmap.org")) credits.push("© OpenStreetMap contributors");
+	if (chartEnabled) {
+		if (chartOptions.basemap === "satellite") credits.push("© Google");
+		if (chartOptions.seamarks || chartOptions.sport || chartOptions.soundings !== "off"
+			|| chartOptions.contours) credits.push("OpenSeaMap contributors");
+		if (chartOptions.gebco) credits.push("GEBCO");
+		if (chartOptions.harbours) credits.push("NGA World Port Index");
+		if (chartOptions.wikipedia) credits.push("Wikipedia");
+	}
+	const copyright = credits.join(" · ");
+	if (copyright) {
+		ctx.font = "12px Monospace";
 		ctx.globalAlpha = 0.6;
 		ctx.fillStyle = "#171717";
-		ctx.fillRect(0, hei-20, 120, 20);
+		ctx.fillRect(0, hei-20, ctx.measureText(copyright).width + 10, 20);
 
 		ctx.globalAlpha = 1.0;
-		ctx.font = "12px Monospace";
 		ctx.fillStyle = "white";
 		ctx.fillText(copyright, 5, hei-5);
 	}
@@ -819,10 +1049,6 @@ function updateFixData(){
 	// publishes that datum so both ENU frames coincide exactly.
 	const alt = Number.isFinite(map_fix.altitude) ? map_fix.altitude : 0;
 	enu_origin = Navsat.buildEnuOrigin(map_fix.latitude, map_fix.longitude, alt);
-
-	fix_data = {
-		tilePos: Navsat.coordToTile(map_fix.longitude, map_fix.latitude, zoomLevel)
-	};
 }
 
 function handleGotoPoint(pointX, pointY) {
@@ -870,6 +1096,142 @@ function getMapOriginAtClick(event) {
 
 	// Tiles use the current fix altitude across the entire map.
 	return { latitude, longitude, altitude: enu_origin.altitude };
+}
+
+function closeChartDetails() {
+	chartDetailsRequest?.abort();
+	chartDetailsRequest = undefined;
+	chartDetails.hidden = true;
+}
+
+function closestChartFeature(hits, x, y, radius = chartHitRadius) {
+	let closest;
+	let distance = radius;
+	for (const hit of hits) {
+		const candidateDistance = Math.hypot(hit.x - x, hit.y - y);
+		if (candidateDistance > distance) continue;
+		distance = candidateDistance;
+		closest = hit.feature;
+	}
+	return closest;
+}
+
+function seamarkPixelNear(x, y) {
+	const radius = chartHitRadius;
+	const size = seamarkHitCanvas.width;
+	const left = Math.round(x) - radius;
+	const top = Math.round(y) - radius;
+	seamarkHitContext.clearRect(0, 0, size, size);
+	seamarkHitContext.imageSmoothingEnabled = ctx.imageSmoothingEnabled;
+	// Reuse the tiles actually drawn, including any parent or child fallback.
+	// Only the seamark layer is sampled, so the basemap and depth are transparent here.
+	let sampled = false;
+	for (const { image, sx, sy, width, height, quad } of renderedSeamarkTiles) {
+		if (quad.every(point => point.x < left)
+			|| quad.every(point => point.x > left + size)
+			|| quad.every(point => point.y < top)
+			|| quad.every(point => point.y > top + size)) continue;
+		const offsetQuad = quad.map(point => ({ x: point.x - left, y: point.y - top }));
+		drawImageQuad(image, sx, sy, width, height, offsetQuad, seamarkHitContext);
+		sampled = true;
+	}
+	if (!sampled) return null;
+	const pixels = seamarkHitContext.getImageData(0, 0, size, size).data;
+	let distanceSquared = radius ** 2;
+	let nearest = null;
+	for (let row = 0; row < size; row++) {
+		for (let column = 0; column < size; column++) {
+			const distance = (column - radius) ** 2 + (row - radius) ** 2;
+			if (distance > distanceSquared || pixels[(row * size + column) * 4 + 3] < 32) continue;
+			distanceSquared = distance;
+			nearest = { x: left + column + 0.5, y: top + row + 0.5 };
+		}
+	}
+	return nearest;
+}
+
+function showChartDetails(event, title, { fields = [], message, source } = {}) {
+	chartDetailsTitle.textContent = title;
+	chartDetailsContent.textContent = message ?? "";
+	const details = document.createElement("dl");
+	for (const [label, value] of fields) {
+		if (value == null || value === "") continue;
+		const term = document.createElement("dt");
+		const description = document.createElement("dd");
+		term.textContent = label;
+		description.textContent = value;
+		details.append(term, description);
+	}
+	if (details.childElementCount) chartDetailsContent.append(details);
+	if (source) {
+		const link = document.createElement("a");
+		const [label, url] = source;
+		link.textContent = label;
+		link.href = url;
+		link.target = "_blank";
+		link.rel = "noopener noreferrer";
+		chartDetailsContent.append(link);
+	}
+	chartDetails.hidden = false;
+	chartDetails.style.left = `${clamp(event.clientX + 12, 8, window.innerWidth - chartDetails.offsetWidth - 8)}px`;
+	chartDetails.style.top = `${clamp(event.clientY + 12, 8, window.innerHeight - chartDetails.offsetHeight - 8)}px`;
+}
+
+function showChartFeature(event, feature) {
+	const fields = [
+		...(feature.name ? [["Type", feature.type]] : []),
+		["Coordinates", `${feature.latitude.toFixed(5)}, ${feature.longitude.toFixed(5)}`],
+		...(feature.fields ?? []),
+	];
+	const title = feature.name || feature.type[0].toUpperCase() + feature.type.slice(1);
+	showChartDetails(event, title, { fields, source: feature.source });
+}
+
+async function inspectChart(event) {
+	if (!isOpenSeaMap() || !view.input_movement || Number(opacitySlider.value) === 0) return;
+	closeChartDetails();
+	const rect = canvas.getBoundingClientRect();
+	const hit = closestChartFeature(chartPointHits, event.clientX - rect.left, event.clientY - rect.top);
+	if (hit) {
+		showChartFeature(event, hit);
+		return;
+	}
+	if (!chartOptions.seamarks) return;
+	const seamark = seamarkPixelNear(event.clientX - rect.left, event.clientY - rect.top);
+	if (!seamark) return;
+	const location = getMapOriginAtClick({
+		clientX: rect.left + seamark.x,
+		clientY: rect.top + seamark.y,
+	});
+	if (!location) return;
+
+	const request = new AbortController();
+	chartDetailsRequest = request;
+	const { latitude, longitude } = location;
+	const coordinates = new URLSearchParams({ mlat: latitude, mlon: longitude });
+	const source = ["View this point on OpenStreetMap",
+		`https://www.openstreetmap.org/?${coordinates}#map=18/${latitude}/${longitude}`];
+	const fields = [["Coordinates", `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`]];
+	showChartDetails(event, "Seamark", { fields, source });
+	try {
+		// The click has already hit a visible symbol. Its raster position can
+		// differ from the vector record, especially when zoomed in.
+		const radius = clamp(Math.ceil(view.getPixelsInMapUnits(chartHitRadius)), seamarkMatchRadiusMeters, 300);
+		const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12000)]);
+		const candidates = await chartModule.getNearbySeamarks(location, radius, signal);
+		if (request.signal.aborted) return;
+		const point = chartPointToScreen(location.latitude, location.longitude);
+		const feature = closestChartFeature(candidates.map(candidate => ({
+			...chartPointToScreen(candidate.latitude, candidate.longitude), feature: candidate,
+		})), point.x, point.y, view.getMapUnitsInPixels(radius));
+		if (feature) showChartFeature(event, feature);
+	} catch (error) {
+		if (request.signal.aborted) return;
+		console.warn("Could not load seamark details", error);
+		showChartDetails(event, "Seamark", { fields, source, message: "Chart details could not be loaded." });
+	} finally {
+		if (chartDetailsRequest === request) chartDetailsRequest = undefined;
+	}
 }
 
 function localGotoActionsToStop(vehicle) {
@@ -1109,6 +1471,7 @@ function initialize(){
 
 
 bindContextAction(canvas, (event) => {
+	closeChartDetails();
 	gotoClickPosition = { x: event.clientX, y: event.clientY };
 	updateGotoPointAvailability();
 	updateStopGotoPointAvailability();
@@ -1138,6 +1501,37 @@ function dismissContextMenuOnOutsidePress(event) {
 }
 
 document.addEventListener("pointerdown", dismissContextMenuOnOutsidePress, true);
+
+let chartPress;
+canvas.addEventListener("pointerdown", event => {
+	chartPress = event.isPrimary && event.button === 0
+		? { x: event.clientX, y: event.clientY } : undefined;
+});
+canvas.addEventListener("pointermove", event => {
+	if (chartPress && Math.hypot(event.clientX - chartPress.x, event.clientY - chartPress.y) > 8) {
+		chartPress = undefined;
+	}
+});
+canvas.addEventListener("pointercancel", () => { chartPress = undefined; });
+canvas.addEventListener("pointerup", event => {
+	const tap = chartPress && event.isPrimary && event.button === 0
+		&& Math.hypot(event.clientX - chartPress.x, event.clientY - chartPress.y) <= 8
+		&& (event.pointerType !== "touch" || isTouchTap(event));
+	chartPress = undefined;
+	if (tap) void inspectChart(event);
+});
+chartDetails.addEventListener("mousedown", event => event.stopPropagation());
+chartDetails.addEventListener("touchstart", event => event.stopPropagation());
+chartDetails.querySelector(".map-object-details-close").addEventListener("click", closeChartDetails);
+
+function dismissChartDetails(event) {
+	if (event.type === "keydown" ? event.key === "Escape" : !chartDetails.contains(event.target)) {
+		closeChartDetails();
+	}
+}
+
+document.addEventListener("pointerdown", dismissChartDetails, true);
+document.addEventListener("keydown", dismissChartDetails);
 
 
 function applyFixedPoint(reportStatus = true) {
@@ -1318,7 +1712,11 @@ georeferenceModule.registerMapGeoreference("{uniqueID}", () => {
 window.addEventListener("remove_widget", function removeGeoreference(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
 	closeContextMenu();
+	closeChartDetails();
+	updateTileRequests(new Map());
 	document.removeEventListener("pointerdown", dismissContextMenuOnOutsidePress, true);
+	document.removeEventListener("pointerdown", dismissChartDetails, true);
+	document.removeEventListener("keydown", dismissChartDetails);
 	georeferenceModule.unregisterMapGeoreference("{uniqueID}");
 	window.removeEventListener("remove_widget", removeGeoreference);
 });

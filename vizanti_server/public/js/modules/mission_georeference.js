@@ -20,6 +20,13 @@ function currentMap() {
 	return null;
 }
 
+export function geographicProjection() {
+	const map = currentMap();
+	return map && (({ latitude, longitude }) => project(
+		map.plane, Navsat.llaToEnu(latitude, longitude, undefined, map.origin),
+	));
+}
+
 export function horizontalPlane({ translation, rotation }, ignoreRotation = false) {
 	const { w, x, y, z } = rotation;
 	return {

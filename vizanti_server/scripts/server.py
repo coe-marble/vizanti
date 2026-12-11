@@ -8,8 +8,12 @@ import gzip
 import hashlib
 import shutil
 import sys
+from functools import lru_cache
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 from flask import Flask, jsonify, render_template, send_from_directory, make_response, request
+from waitress import wasyncore
 from waitress.server import create_server
 from bt_file_manager import BtFileManager, register_routes
 from bt_run_manager import BtRunManager, register_routes as register_run_routes
@@ -20,6 +24,14 @@ from pathlib import Path
 GZIP_CACHE_MAX_ENTRIES = 256
 COMPRESSIBLE_MIMETYPES = {'application/javascript', 'text/javascript', 'text/css', 'text/html', 'application/json', 'image/svg+xml', 'text/plain'}
 gzip_cache = {}
+OPENSEAMAP_DEPTH_SERVICE = "https://depth.openseamap.org/geoserver/openseamap/wms"
+OPENSEAMAP_WMS_LAYERS = {
+	"gebco": ("https://geoserver.openseamap.org/geoserver/gwc/service/wms", "gebco2021:gebco_2021"),
+	"10m": (OPENSEAMAP_DEPTH_SERVICE, "openseamap:tracks_10m"),
+	"100m": (OPENSEAMAP_DEPTH_SERVICE, "openseamap:tracks_100m"),
+	"contours": (OPENSEAMAP_DEPTH_SERVICE, "openseamap:contour2,openseamap:contour"),
+}
+WEB_MERCATOR_LIMIT = 20037508.342789244
 
 node = None
 param_base_url = ""
@@ -111,6 +123,36 @@ def get_paths(path, valid_extensions):
 
 def index():
 	return render_template('index.html', base_url=param_base_url)
+
+def get_openseamap_tile(layer, z, x, y):
+	"""Serve fixed OpenSeaMap WMS layers as same-origin tiles for the canvas cache."""
+	if layer not in OPENSEAMAP_WMS_LAYERS or not 0 <= z <= 19 or max(x, y) >= (1 << z):
+		return "", 404
+	try:
+		image = fetch_openseamap_tile(layer, z, x, y)
+	except OSError:
+		return "", 502
+	return app.response_class(image, mimetype="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+@lru_cache(maxsize=256)
+def fetch_openseamap_tile(layer, z, x, y):
+	service, layers = OPENSEAMAP_WMS_LAYERS[layer]
+	tile_span = 2 * WEB_MERCATOR_LIMIT / (1 << z)
+	west = x * tile_span - WEB_MERCATOR_LIMIT
+	north = WEB_MERCATOR_LIMIT - y * tile_span
+	bounds = (west, north - tile_span, west + tile_span, north)
+	query = urlencode({
+		"service": "WMS", "version": "1.1.1", "request": "GetMap",
+		"layers": layers, "styles": "", "srs": "EPSG:3857",
+		"bbox": ",".join(map(str, bounds)), "width": 256, "height": 256,
+		"format": "image/png", "transparent": "true",
+	})
+	max_bytes = 1024 * 1024
+	with urlopen(f"{service}?{query}", timeout=3) as upstream:
+		image = upstream.read(max_bytes + 1)
+	if len(image) > max_bytes or not image.startswith(b"\x89PNG\r\n\x1a\n"):
+		raise OSError("Invalid OpenSeaMap tile")
+	return image
 
 def list_template_files():
 	return get_files("templates", ['.html', '.js', '.css'])
@@ -408,18 +450,23 @@ class ServerThread(threading.Thread):
 		self._stop_event = threading.Event()
 
 	def run(self):
-		self._server = create_server(self.app, host=self.host, port=self.port)
+		sockets = {}
+		self._server = create_server(self.app, map=sockets, host=self.host, port=self.port)
 		try:
-			self._server.run()
-		except KeyboardInterrupt:
-			self.shutdown()
+			while sockets and not self._stop_event.is_set():
+				wasyncore.loop(timeout=0.25, count=1, map=sockets,
+				               use_poll=self._server.adj.asyncore_use_poll)
+		finally:
+			# Waitress workers notify the I/O loop on completion. Keep the
+			# trigger open while they finish and queued requests are cancelled.
+			try:
+				self._server.task_dispatcher.shutdown()
+			finally:
+				wasyncore.close_all(sockets)
 		
 	def shutdown(self):
-		if self._server:
-			self._server.close()  # This triggers waitress to stop accepting new connections
-			self._stop_event.set()  # Signal that we're stopping
-			if node is not None:
-				node.get_logger().info("Waitress server shutting down...")
+		self._stop_event.set()
+		self.log.info("Waitress server shutting down...")
 
 def main(args=None):
 	global node, param_base_url, param_port, param_port_rosbridge, param_compression, param_default_widget_config
@@ -475,6 +522,8 @@ def main(args=None):
 	app.add_url_rule(param_base_url + '/api/ros2/parameters', 'set_node_parameter', set_node_parameter, methods=['POST'])
 	app.add_url_rule(param_base_url + '/api/ros2/recording', 'recording_status', recording_status, methods=['GET'])
 	app.add_url_rule(param_base_url + '/api/ros2/recording', 'set_recording', set_recording, methods=['POST'])
+	app.add_url_rule(param_base_url + '/api/openseamap/<layer>/<int:z>/<int:x>/<int:y>.png',
+	                 'openseamap_tile', get_openseamap_tile)
 	register_routes(app, param_base_url, bt_file_manager)
 	register_run_routes(app, param_base_url, bt_run_manager)
 	app.add_url_rule(param_base_url + '/<path:path>', 'serve_static', serve_static)
@@ -498,7 +547,7 @@ def main(args=None):
 		server.join()
 		if node is not None:
 			node.destroy_node()
-			ros_runtime.shutdown()
+			ros_runtime.try_shutdown()
 
 if __name__ == '__main__':
 	main()

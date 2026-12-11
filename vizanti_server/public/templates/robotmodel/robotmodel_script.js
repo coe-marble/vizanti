@@ -1,4 +1,5 @@
 const { bindContextAction, isTouchInput, isTouchTap } = await import(`${base_url}/js/modules/input_gestures.js`);
+const { mapVesselAtPoint } = await import(`${base_url}/js/modules/map_vessel_selection.js`);
 
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
@@ -459,7 +460,7 @@ updateVehicleSelection({ detail: vehicleSelectionModule.getSelectedVehicle() });
 registerCurrentVehicle();
 
 function selectRobotOnMap(event) {
-	if (event.button !== 0) {
+	if (event.button !== 0 || mapVesselAtPoint(event.clientX, event.clientY)) {
 		return;
 	}
 

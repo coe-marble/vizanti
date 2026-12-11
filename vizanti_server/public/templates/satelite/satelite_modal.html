@@ -57,15 +57,41 @@
 		<div class="spacer"></div>
 
 		<label for="{uniqueID}_tileserver">Tile server URL:</label>
-		<input list="tileserver" style="margin-top: 0.3em; margin-bottom: 0.3em; width: 95%" id="{uniqueID}_tileserver" type="text" value="https://tile.openstreetmap.org/{z}/{x}/{y}.png">
+		<input list="{uniqueID}_tile_providers" style="margin-top: 0.3em; margin-bottom: 0.3em; width: 95%" id="{uniqueID}_tileserver" type="text" value="https://tile.openstreetmap.org/{z}/{x}/{y}.png">
 
 		<!-- Known usable providers -->
-		<datalist id="tileserver">
+		<datalist id="{uniqueID}_tile_providers">
 			<option value="https://tile.openstreetmap.org/{z}/{x}/{y}.png">
 			<option value="https://tiles.stadiamaps.com/tiles/outdoors/{z}/{x}/{y}.png">
 			<option value="https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}"></option>
-			<option value="https://t1.openseamap.org/seamark/{z}/{x}/{y}.png"></option>
+			<option value="https://t1.openseamap.org/seamark/{z}/{x}/{y}.png" label="OpenSeaMap with OpenStreetMap"></option>
 		</datalist>
+
+		<fieldset id="{uniqueID}_openseamap_layers" style="display: none;">
+			<legend>OpenSeaMap layers</legend>
+			<label for="{uniqueID}_chart_basemap">Background</label>
+			<select id="{uniqueID}_chart_basemap" data-chart-layer="basemap">
+				<option value="street">OpenStreetMap</option>
+				<option value="satellite">Satellite imagery</option>
+				<option value="none">None</option>
+			</select>
+			<label class="satelite-goto-option"><input type="checkbox" data-chart-layer="seamarks" checked> Seamarks</label>
+			<label class="satelite-goto-option"><input type="checkbox" data-chart-layer="harbours"> Harbours (World Port Index)</label>
+			<label class="satelite-goto-option"><input type="checkbox" data-chart-layer="sport"> Sport and recreation</label>
+			<label class="satelite-goto-option"><input type="checkbox" data-chart-layer="gebco"> GEBCO depth shading</label>
+			<label for="{uniqueID}_chart_soundings">Depth soundings</label>
+			<select id="{uniqueID}_chart_soundings" data-chart-layer="soundings">
+				<option value="off">Off</option>
+				<option value="10m">10 m spacing</option>
+				<option value="100m">100 m spacing</option>
+			</select>
+			<label class="satelite-goto-option"><input type="checkbox" data-chart-layer="contours"> Depth contours</label>
+			<label class="satelite-goto-option"><input type="checkbox" data-chart-layer="grid"> Latitude and longitude grid</label>
+			<label class="satelite-goto-option"><input type="checkbox" data-chart-layer="compass"> Compass rose</label>
+			<label class="satelite-goto-option"><input type="checkbox" data-chart-layer="wikipedia"> Wikipedia places</label>
+			<p class="comment">Click a seamark, harbour or Wikipedia marker to see its details.</p>
+			<p id="{uniqueID}_chart_layer_status" class="comment" role="status" hidden></p>
+		</fieldset>
 
 
 		<p class="comment">The tile server can be changed to anything that uses 256x256 sized tiles, the Web Mercator projection, and follows the same {x},{y},{z} convention. </p>
