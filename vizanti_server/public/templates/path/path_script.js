@@ -6,6 +6,7 @@ let vehicleSelectionModule = await import(`${base_url}/js/modules/vehicle_select
 let persistentModule = await import(`${base_url}/js/modules/persistent.js`);
 let StatusModule = await import(`${base_url}/js/modules/status.js`);
 let utilModule = await import(`${base_url}/js/modules/util.js`);
+const { localMapFrameId } = await import(`${base_url}/js/modules/mission_georeference.js`);
 
 let view = viewModule.view;
 let endpointService = endpointServiceModule.endpointService;
@@ -26,6 +27,9 @@ let status = new Status(
 let subscription = undefined;
 
 let pose_array = undefined;
+let lastPathMessage;
+let pathFrames = new Set();
+let renderedPathFrame;
 let lastPathReceivedAt = null;
 let pathExpiryTimer = null;
 
@@ -75,6 +79,7 @@ function schedulePathExpiry() {
 		return;
 	}
 	pose_array = undefined;
+	lastPathMessage = undefined;
 	lastPathReceivedAt = null;
 	text_frameid.innerText = "Frame: ?";
 	text_point_count.innerText = "Points: 0";
@@ -149,6 +154,47 @@ function getDistance(poses) {
 	}, 0);
 }
 
+function pathFrameInView(frameId, viewFrame) {
+	return Boolean(frameId && viewFrame && (frameId === viewFrame || (tf.frame_list.has(frameId)
+		&& tf.frame_list.has(viewFrame) && !tf.findPath(frameId, viewFrame).includes(null))));
+}
+
+function updatePathInView() {
+	if (!lastPathMessage || !canvas.isConnected) return;
+	const { frameId: pathFrame, poses } = lastPathMessage;
+	const viewFrame = localMapFrameId() ?? tf.fixed_frame;
+	for (const frameId of pathFrames) {
+		if (pathFrameInView(frameId, viewFrame)) continue;
+		pose_array = undefined;
+		drawPath();
+		status.setWarn(frameId
+			? `Path frame "${frameId}" has no TF connection to "${viewFrame}".`
+			: "Path frame is missing from the message.");
+		return;
+	}
+
+	pose_array = poses.map(pose => {
+		const frameId = pose.frameId || pathFrame;
+		if (frameId === viewFrame) return { translation: pose.position };
+		if (viewFrame !== tf.fixed_frame) {
+			return tf.transformPose(frameId, viewFrame, pose.position, pose.orientation);
+		}
+		return tf.transformPoseStamped({ frameId, stamp: pose.stamp }, pose.position, pose.orientation);
+	});
+	renderedPathFrame = viewFrame;
+	drawPath();
+	status.setOK();
+}
+
+function refreshPathFrame() {
+	if (!lastPathMessage) return;
+	const viewFrame = localMapFrameId() ?? tf.fixed_frame;
+	if (!pose_array || renderedPathFrame !== viewFrame
+		|| [...pathFrames].some(frameId => !pathFrameInView(frameId, viewFrame))) {
+		updatePathInView();
+	}
+}
+
 //Rendering
 async function drawPath(){
 
@@ -189,6 +235,7 @@ function connect(){
 	clearPathExpiryTimer();
 	lastPathReceivedAt = null;
 	pose_array = undefined;
+	lastPathMessage = undefined;
 	drawPath();
 	subscription = undefined;
 	const configuration = activeEndpointConfiguration();
@@ -200,20 +247,6 @@ function connect(){
 
 	status.setWarn("No data received.");
 	subscription = endpointService.subscribe(configuration, endpointMessageType, (message) => {
-		let hasWarning = false;
-		const transformed = [];
-		for (const pose of message.poses) {
-			const frameId = pose.frameId || tf.fixed_frame;
-			if (pose.frameId === "") hasWarning = true;
-			if (!tf.absoluteTransforms[frameId]) {
-				status.setError(`Required transform frame "${frameId}" not found.`);
-				return;
-			}
-			transformed.push(tf.transformPoseStamped(
-				{ frameId, stamp: pose.stamp }, pose.position, pose.orientation
-			));
-		}
-
 		text_frameid.innerText = `Frame: ${message.frameId}`;
 		text_point_count.innerText = `Points: ${message.poses.length}`;
 		let dist = getDistance(message.poses);
@@ -226,12 +259,11 @@ function connect(){
 			text_total_dist.innerText = `Distance: ${dist.toFixed(2)} m`;
 		}
 
-		pose_array = transformed;
+		lastPathMessage = message;
+		pathFrames = new Set(message.poses.map(pose => pose.frameId || message.frameId));
 		lastPathReceivedAt = performance.now();
 		schedulePathExpiry();
-		drawPath();
-		if (hasWarning) status.setWarn("An empty transform frame was treated as the fixed frame.");
-		else status.setOK();
+		updatePathInView();
 	}, { throttleRate: parseInt(throttle.value), queueLength: 1 });
 
 	saveSettings();
@@ -258,10 +290,24 @@ function resizeScreen(){
 	drawPath();
 }
 
-window.addEventListener("tf_fixed_frame_changed", connect);
+window.addEventListener("tf_fixed_frame_changed", refreshPathFrame);
+window.addEventListener("tf_changed", refreshPathFrame);
+window.addEventListener("map_georeference_changed", refreshPathFrame);
 window.addEventListener("view_changed", drawPath);
 window.addEventListener('resize', resizeScreen);
 window.addEventListener('orientationchange', resizeScreen);
+window.addEventListener("remove_widget", function removePath(event) {
+	if (event.uniqueID !== "{uniqueID}") return;
+	subscription?.unsubscribe();
+	clearPathExpiryTimer();
+	window.removeEventListener("tf_fixed_frame_changed", refreshPathFrame);
+	window.removeEventListener("tf_changed", refreshPathFrame);
+	window.removeEventListener("map_georeference_changed", refreshPathFrame);
+	window.removeEventListener("view_changed", drawPath);
+	window.removeEventListener("resize", resizeScreen);
+	window.removeEventListener("orientationchange", resizeScreen);
+	window.removeEventListener("remove_widget", removePath);
+});
 
 resizeScreen();
 

@@ -20,6 +20,10 @@ function currentMap() {
 	return null;
 }
 
+export function localMapFrameId() {
+	return currentMap()?.localFrameId;
+}
+
 export function geographicProjection() {
 	const map = currentMap();
 	return map && (({ latitude, longitude }) => project(
@@ -78,8 +82,12 @@ export function captureMissionReference(tf, frameId, reference) {
 	if (!storageFrame) return null;
 	const frameReference = reference ?? { frameId: storageFrame };
 	const map = currentMap();
-	const frame = tf.getAbsoluteTransform({ frameId: storageFrame });
-	if (!map || !frame || !framesConnected(tf, storageFrame, tf.fixed_frame)) return frameReference;
+	const viewFrame = map?.localFrameId ?? tf.fixed_frame;
+	if (!map || !framesConnected(tf, storageFrame, viewFrame)) return frameReference;
+	const frame = map.localFrameId
+		? tf.transformPose(storageFrame, viewFrame, { x: 0, y: 0, z: 0 }, new Quaternion())
+		: tf.getAbsoluteTransform({ frameId: storageFrame });
+	if (!frame) return frameReference;
 
 	const framePlane = horizontalPlane(frame);
 	if (!invertible(framePlane)) return frameReference;
@@ -91,6 +99,7 @@ export function captureMissionReference(tf, frameId, reference) {
 export function missionProjection(reference, tf, frameId) {
 	const storageFrame = reference?.frameId ?? frameId;
 	const map = reference?.datum && currentMap();
+	const viewFrame = map?.localFrameId ?? tf.fixed_frame;
 	const origin = map && Navsat.buildEnuOrigin(
 		reference.datum.latitude, reference.datum.longitude, reference.datum.altitude,
 	);
@@ -150,12 +159,12 @@ export function missionProjection(reference, tf, frameId) {
 		fromView,
 		fromFrame(point, sourceFrame) {
 			if (!map) return transformPoint(tf, sourceFrame, storageFrame, point);
-			const viewPoint = transformPoint(tf, sourceFrame, tf.fixed_frame, point);
+			const viewPoint = transformPoint(tf, sourceFrame, viewFrame, point);
 			return viewPoint && fromView(viewPoint);
 		},
 		toFrame(point) {
 			if (!map) return transformPoint(tf, storageFrame, frameId, point);
-			return transformPoint(tf, tf.fixed_frame, frameId, toView(point));
+			return transformPoint(tf, viewFrame, frameId, toView(point));
 		},
 		canDisplay: Boolean(map) || framesConnected(tf, storageFrame, tf.fixed_frame),
 	};

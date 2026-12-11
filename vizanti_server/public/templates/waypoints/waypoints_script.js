@@ -1,5 +1,5 @@
 const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
-const { bindMissionMenu } = await import(`${base_url}/js/modules/mission_menu.js`);
+const { bindMissionMenu, bindMissionPointEditor } = await import(`${base_url}/js/modules/mission_menu.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -35,7 +35,7 @@ let missionVisible = true;
 let missionMarkers = [];
 let unbindMissionMenu;
 let drawProjection;
-let base_link_frame = find_base_frame();
+let legacyManualTfFrame;
 let mode = "IDLE";
 let points = [];
 let shift_pressed = false;
@@ -237,7 +237,7 @@ if(settings.hasOwnProperty("{uniqueID}")){
 	missionReference = loaded_data.mission_georeference ?? null;
 	missionVisible = loaded_data.mission_visible !== false;
 	fixed_frame = loaded_data.fixed_frame ?? tf.fixed_frame;
-	base_link_frame = loaded_data.base_link_frame ?? "base_link";
+	legacyManualTfFrame = loaded_data.base_link_frame;
 
 	margin.value = loaded_data.margin ?? 0.8;
 	startCheckbox.checked = loaded_data.start_closest;
@@ -265,7 +265,6 @@ function saveSettings(){
 		fixed_frame: fixed_frame,
 		mission_georeference: missionReference,
 		mission_visible: missionVisible,
-		base_link_frame: base_link_frame,
 		points: points,
 		start_closest: startCheckbox.checked,
 		margin: margin.value
@@ -513,13 +512,10 @@ const ctx = canvas.getContext('2d', { colorSpace: 'srgb' });
 const view_container = document.getElementById("view_container");
 
 function getStartIndex(projection = getMissionProjection()){
-
-	if(base_link_frame == ""){
-		status.setError("Base link frame not selected or the TF data is missing.");
-		return 0;
-	}
-
-	const robot = projection.fromFrame({ x: 0, y: 0, z: 0 }, base_link_frame);
+	const editor = useNavigateThroughPoses ? actionEndpointConfigurationEditor : topicEndpointConfigurationEditor;
+	const robotFrame = editor?.robotFrame;
+	if (!robotFrame) return 0;
+	const robot = projection.fromFrame({ x: 0, y: 0, z: 0 }, robotFrame);
 	if (!robot) return 0;
 
     let minDistance = Number.POSITIVE_INFINITY;
@@ -545,27 +541,25 @@ function pointToScreen(point){
 }
 
 function screenToPoint(click){
-	return getMissionProjection(true).fromView(view.screenToFixed(click));
+	const manualFrame = georeferenceModule.localMapFrameId();
+	if (points.length === 0 && !missionReference && manualFrame && fixed_frame !== manualFrame) {
+		// A new mission on the manual map can use its ENU frame before ROS sees it.
+		fixed_frame = manualFrame;
+		refreshFrames();
+	}
+	const point = getMissionProjection(true).fromView(view.screenToFixed(click));
+	if (!point) status.setWarn("Select a mission frame connected to the view frame in Setup.");
+	return point;
 }
 
-function drawOffsetPath(viewPoints, offset, startIndex) {
-	ctx.lineWidth = offset;
-	ctx.strokeStyle = "rgba(20,20,20,0.35)";
-	ctx.lineCap = "round";
-
+function strokeWaypointRange(viewPoints, first, last) {
+	if (first >= last) return;
 	ctx.beginPath();
-	for (let i = 0; i < viewPoints.length - 1; i++) {
-
-		if(startCheckbox.checked && i < startIndex)
-			continue;
-
-        const p1 = viewPoints[i];
-        const p2 = viewPoints[i + 1];
-
-		ctx.moveTo(p1.x, p1.y);
-		ctx.lineTo(p2.x, p2.y);
+	ctx.moveTo(viewPoints[first].x, viewPoints[first].y);
+	for (let i = first + 1; i <= last; i++) {
+		const point = viewPoints[i];
+		ctx.lineTo(point.x, point.y);
 	}
-
 	ctx.stroke();
 }
 
@@ -602,22 +596,22 @@ function drawWaypoints() {
 	const OUTLINE_PX = mode != "Z" ? 13 : 18;
 	const INNER_PX = mode != "Z" ? 10 : 15;
 
-	const startIndex = getStartIndex(drawProjection);
+	const startIndex = startCheckbox.checked ? getStartIndex(drawProjection) : 0;
 	const viewPoints = points.map((point) =>
 		pointToScreen(point)
 	);
 	missionMarkers = viewPoints;
 
+	ctx.lineJoin = "round";
+	ctx.lineCap = "round";
 	if(margin.value > 0){
-		drawOffsetPath(viewPoints, margin.value * view.getMapUnitsInPixels(1.0), startIndex);
+		ctx.lineWidth = margin.value * view.getMapUnitsInPixels(1.0);
+		ctx.strokeStyle = "rgba(20,20,20,0.35)";
+		// One stroke keeps the translucent margin from overlapping at each waypoint.
+		strokeWaypointRange(viewPoints, startIndex, viewPoints.length - 1);
 	}
 
 	ctx.lineWidth = 3;
-	ctx.fillStyle = active ? "white" : color
-	if(startCheckbox.checked)
-		ctx.strokeStyle = "#4a4a4a";
-	else
-		ctx.strokeStyle = color;
 
 	const minZ = Math.min(...points.map(p => p.z));
 	const maxZ = Math.max(...points.map(p => p.z));
@@ -664,7 +658,7 @@ function drawWaypoints() {
 				grad.addColorStop(1.0, scale_color(DARK_BLUE, PURE_BLUE, LIGHT_BLUE, end_scale));
 			}
 
-			if(startCheckbox.checked && i < startIndex){
+			if(i < startIndex){
 				ctx.strokeStyle = "#545454";
 			}else{
 				ctx.strokeStyle = grad;
@@ -677,26 +671,11 @@ function drawWaypoints() {
 		}
 		
 	}
-	else //draw monocolour path
-	{
-		ctx.beginPath();
-		for (let i = 0; i < viewPoints.length; i++) {
-			const pos = viewPoints[i];
-	
-			if(i == startIndex && startCheckbox.checked){
-				ctx.lineTo(pos.x, pos.y);
-				ctx.stroke();
-				ctx.strokeStyle = color; 
-				ctx.beginPath();
-			}
-	
-			if (i === 0) {
-				ctx.moveTo(pos.x, pos.y);
-			} else {
-				ctx.lineTo(pos.x, pos.y);
-			}
-		};
-		ctx.stroke();
+	else {
+		ctx.strokeStyle = "#4a4a4a";
+		strokeWaypointRange(viewPoints, 0, startIndex);
+		ctx.strokeStyle = color;
+		strokeWaypointRange(viewPoints, startIndex, viewPoints.length - 1);
 	}
 
 	function drawCircles(){
@@ -894,9 +873,9 @@ function drawWaypoints() {
 		status.setOK();
 }
 
-let start_stamp = undefined;
 let start_point = undefined;
-let delta = undefined;
+let pointDragStarted = false;
+let unbindPointEditor;
 let drag_point = -1;
 let drag_point_z = 0;
 
@@ -959,6 +938,11 @@ function linearToStepScale(y) {
 }
 
 function startDrag(event){
+	if (event.touches ? event.touches.length !== 1 : event.button !== 0) {
+		endDrag();
+		return;
+	}
+
 	const { clientX, clientY } = event.touches ? event.touches[0] : event;
 	start_point = {
 		x: clientX,
@@ -970,12 +954,14 @@ function startDrag(event){
 		view.setInputMovementEnabled(false);
 		drag_point_z = points[drag_point].z;
 	}
-
-	start_stamp = new Date();
 }
 
 function drag(event){
+	if (!start_point || (event.touches && event.touches.length !== 1)) return;
 	let { clientX, clientY } = event.touches ? event.touches[0] : event;
+	// Give a short tap to the map gesture handler without moving the point first.
+	if (!pointDragStarted && Math.hypot(clientX - start_point.x, clientY - start_point.y) <= 10) return;
+	pointDragStarted = true;
 
 	if(shift_pressed){
 		clientX = Math.round(clientX/20) * 20;
@@ -996,16 +982,8 @@ function drag(event){
 		}
 	} 
 
-	if (start_point === undefined) 
-		return;
-
-	delta = {
-		x: start_point.x - clientX,
-		y: start_point.y - clientY,
-	};
-
 	if(mode == "Z" && drag_point >= 0){	
-		points[drag_point].z = drag_point_z + linearToStepScale(delta.y * 1.25); 
+		points[drag_point].z = drag_point_z + linearToStepScale((start_point.y - clientY) * 1.25);
 
 		if(points[drag_point].z > 9999.99)
 			points[drag_point].z = 9999;
@@ -1037,90 +1015,59 @@ function distancePointToLineSegment(px, py, x1, y1, x2, y2) {
 	return Math.sqrt(distanceSquared);
 }
 
-function endDrag(event){
-
+function endDrag(){
 	if(drag_point >= 0){
 		view.setInputMovementEnabled(true);
 		drag_point = -1;
+		if (pointDragStarted) saveSettings();
 	}
-
-	let moveDist = 0;
-
-	if(delta !== undefined){
-		moveDist = Math.hypot(delta.x,delta.y);
-	}
-
-	if(moveDist < 10 && new Date() - start_stamp  < 300 && mode == "XY"){
-
-		start_stamp = new Date("2010-3-2"); //debounce, and also when ROS box turtle was released
-
-		// touchend has empty event.touches — must read from changedTouches
-		const touch = event.changedTouches?.[0] ?? event.touches?.[0] ?? event;
-		let { clientX, clientY } = touch;
-
-		if(shift_pressed){
-			clientX = Math.round(clientX/20) * 20;
-			clientY = Math.round(clientY/20) * 20;
-		}
-
-		const newpoint = {
-			x: clientX,
-			y: clientY
-		};
-
-		let index = findPoint(newpoint);
-
-		if(index >= 0){ // remove point
-			points.splice(index, 1);
-			if (points.length === 0) missionReference = null;
-		}else{
-			let before = -1;
-			for (let i = 0; i < points.length - 1; i++) {
-				const p0 = pointToScreen(points[i]);
-				const p1 = pointToScreen(points[i+1]);
-
-				const distance = distancePointToLineSegment(
-					newpoint.x, newpoint.y,
-					p0.x, p0.y,
-					p1.x, p1.y
-				);
-
-				if (distance <= 10) {
-					before = i+1;
-					break;
-				}
-			}
-		
-			if(before > 0){
-				// insert new point between two others
-				const p = screenToPoint(newpoint);
-				if (!p) return;
-				const p0 = points[before-1];
-				const p1 = points[before];
-
-				// Calculate the weight as the ratio of distances
-				const distP0P1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-				const distP0P = Math.hypot(p.x - p0.x, p.y - p0.y);
-				p.z = p0.z + distP0P / distP0P1 * (p1.z - p0.z);
-				points.splice(before, 0, p);
-			}else{
-				// add point to the end
-				const p = screenToPoint(newpoint);
-				if (!p) return;
-
-				if (points.length > 0)
-					p.z = points[points.length-1].z;
-
-				points.push(p);
-			}
-		}
-		saveSettings();
-	}
-
-	drawWaypoints();
-
 	start_point = undefined;
-	delta = undefined;
+	pointDragStarted = false;
+}
+
+function findWaypointInsertionIndex(screenPoint) {
+	for (let i = 0; i < points.length - 1; i++) {
+		const start = pointToScreen(points[i]);
+		const end = pointToScreen(points[i + 1]);
+		const distance = distancePointToLineSegment(screenPoint.x, screenPoint.y, start.x, start.y, end.x, end.y);
+		if (distance <= 10) return i + 1;
+	}
+	return -1;
+}
+
+function editPoint(event) {
+	if (mode !== "XY") return;
+	let { clientX, clientY } = event;
+	if(shift_pressed){
+		clientX = Math.round(clientX/20) * 20;
+		clientY = Math.round(clientY/20) * 20;
+	}
+
+	const screenPoint = { x: clientX, y: clientY };
+	const index = findPoint(screenPoint);
+
+	if (index >= 0) {
+		points.splice(index, 1);
+		if (points.length === 0) missionReference = null;
+	} else {
+		const point = screenToPoint(screenPoint);
+		if (!point) return;
+		// Touch taps append in selection order, even when they land near an earlier segment.
+		const before = event.pointerType === "touch" ? -1 : findWaypointInsertionIndex(screenPoint);
+		if (before > 0) {
+			const start = points[before - 1];
+			const end = points[before];
+			const segmentLength = Math.hypot(end.x - start.x, end.y - start.y);
+			const distanceFromStart = Math.hypot(point.x - start.x, point.y - start.y);
+			point.z = segmentLength > 0 ? start.z + distanceFromStart / segmentLength * (end.z - start.z) : start.z;
+			points.splice(before, 0, point);
+		} else {
+			point.z = points.at(-1)?.z ?? point.z;
+			points.push(point);
+		}
+	}
+	saveSettings();
+	drawWaypoints();
 }
 
 function resizeScreen(){
@@ -1148,29 +1095,32 @@ window.addEventListener("tf_changed", ()=>{
 	}
 });
 
-view_container.addEventListener("mouseleave", (event) => {
-	delta = undefined;
-	endDrag(event);
-});
-
 function addListeners(){
+	unbindPointEditor ??= bindMissionPointEditor(editPoint, () => setMode("IDLE"));
+	view_container.addEventListener('mouseleave', endDrag);
 	view_container.addEventListener('mousedown', startDrag);
 	view_container.addEventListener('mousemove', drag);
 	view_container.addEventListener('mouseup', endDrag);
 
 	view_container.addEventListener('touchstart', startDrag);
 	view_container.addEventListener('touchmove', drag);
-	view_container.addEventListener('touchend', endDrag);	
+	view_container.addEventListener('touchend', endDrag);
+	view_container.addEventListener('touchcancel', endDrag);
 }
 
 function removeListeners(){
+	unbindPointEditor?.();
+	unbindPointEditor = undefined;
+	endDrag();
+	view_container.removeEventListener('mouseleave', endDrag);
 	view_container.removeEventListener('mousedown', startDrag);
 	view_container.removeEventListener('mousemove', drag);
 	view_container.removeEventListener('mouseup', endDrag);
 
 	view_container.removeEventListener('touchstart', startDrag);
 	view_container.removeEventListener('touchmove', drag);
-	view_container.removeEventListener('touchend', endDrag);	
+	view_container.removeEventListener('touchend', endDrag);
+	view_container.removeEventListener('touchcancel', endDrag);
 }
 
 function setMode(newmode){
@@ -1223,7 +1173,6 @@ window.addEventListener("keyup", handleKeyUp);
 
 // Topics
 const fixedFrameBox = document.getElementById("{uniqueID}_fixed_frame");
-const baseLinkFrameBox = document.getElementById("{uniqueID}_base_link_frame");
 
 fixedFrameBox.addEventListener("change", (event) => {
 	getMissionProjection(points.length > 0);
@@ -1232,65 +1181,27 @@ fixedFrameBox.addEventListener("change", (event) => {
 	saveSettings();
 });
 
-baseLinkFrameBox.addEventListener("change", (event) => {
-	base_link_frame = baseLinkFrameBox.value;
-	saveSettings();
-});
-
 margin.addEventListener("input", (event) =>{
 	drawWaypoints();
 	saveSettings();
 });
 
-function find_base_frame(){
-	//try base_link first
-	for (const key of tf.frame_list.values()) {
-		if (key.includes("base_link")) {
-			return key
-		}
-	}
-
-	//maybe footprint?
-	for (const key of tf.frame_list.values()) {
-		if (key.includes("base_footprint")) {
-			return key
-		}
-	}
-
-	//ok just base then...?
-	for (const key of tf.frame_list.values()) {
-		if (key.includes("base")) {
-			return key
-		}
-	}
-
-	//eh screw it
-	return "base_link";
-}
-
 function refreshFrames(){
 	let framelist = "";
-	for (const key of tf.frame_list.values()) {
+	const frames = new Set(tf.frame_list);
+	const manualFrame = georeferenceModule.localMapFrameId();
+	if (manualFrame) frames.add(manualFrame);
+	for (const key of frames) {
 		framelist += "<option value='"+key+"'>"+key+"</option>"
 	}
 	fixedFrameBox.innerHTML = framelist;
 
-	if(tf.frame_list.has(fixed_frame)){
+	if(frames.has(fixed_frame)){
 		fixedFrameBox.value = fixed_frame;
 	}else{
 		framelist += "<option value='"+fixed_frame+"'>"+fixed_frame+"</option>"
 		fixedFrameBox.innerHTML = framelist;
 		fixedFrameBox.value = fixed_frame;
-	}
-
-	baseLinkFrameBox.innerHTML = framelist;
-	
-	if(tf.frame_list.has(base_link_frame)){
-		baseLinkFrameBox.value = base_link_frame;
-	}else{
-		framelist += "<option value='"+fixed_frame+"'>"+fixed_frame+"</option>"
-		baseLinkFrameBox.innerHTML = framelist;
-		baseLinkFrameBox.value = base_link_frame;
 	}
 }
 
@@ -1300,10 +1211,12 @@ topicEndpointConfigurationEditor = createEndpointConfiguration({
 	guiMessageType: endpointMessageType,
 	endpointType: "topic",
 	configuration: topicEndpointConfiguration,
+	legacyManualTfFrame,
 	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
 	onChange(configuration) {
 		topicEndpointConfiguration = configuration;
 		saveSettings();
+		if (!useNavigateThroughPoses && startCheckbox.checked) drawWaypoints();
 	},
 });
 actionEndpointConfigurationEditor = createEndpointConfiguration({
@@ -1312,10 +1225,12 @@ actionEndpointConfigurationEditor = createEndpointConfiguration({
 	guiMessageType: endpointMessageType,
 	endpointType: "action",
 	configuration: actionEndpointConfiguration,
+	legacyManualTfFrame,
 	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
 	onChange(configuration) {
 		actionEndpointConfiguration = configuration;
 		saveSettings();
+		if (useNavigateThroughPoses && startCheckbox.checked) drawWaypoints();
 	},
 });
 topicEndpointConfigurationEditor.refresh();
@@ -1391,11 +1306,13 @@ drop_stop.addEventListener("click", (event) => {
 });
 
 drop_xy.addEventListener("click", (event) => {
+	if (!missionVisible) setMissionVisible(true);
 	setMode("XY");
 	dropdown_visibility(false);
 });
 
 drop_z.addEventListener("click", (event) => {
+	if (!missionVisible) setMissionVisible(true);
 	setMode("Z");
 	dropdown_visibility(false);
 });
@@ -1413,6 +1330,7 @@ navigateThroughPosesCheckbox.addEventListener("change", () => {
 	useNavigateThroughPoses = navigateThroughPosesCheckbox.checked;
 	updateEndpointConfigurationVisibility();
 	saveSettings();
+	if (startCheckbox.checked) drawWaypoints();
 });
 
 icon.classList.toggle("mission-hidden", !missionVisible);

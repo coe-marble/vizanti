@@ -6,6 +6,7 @@ const map = document.getElementById("view_container");
 const layers = new Set();
 const hitRadius = 16;
 let openLayer;
+let pointEditor;
 
 function closeMenu() {
 	if (!openLayer) return;
@@ -20,7 +21,13 @@ document.addEventListener("click", event => {
 }, true);
 
 bindMapTapAction(map, event => {
-	if (!view.input_movement || !map.contains(event.target) || event.target.closest(".inputelement")) return false;
+	if (!map.contains(event.target) || event.target.closest(".inputelement")) return false;
+	// An edit tap belongs to the active editor even when it hits an existing marker.
+	if (pointEditor) {
+		pointEditor.editPoint(event);
+		return true;
+	}
+	if (!view.input_movement) return false;
 	if (mapVesselAtPoint(event.clientX, event.clientY)) {
 		closeMenu();
 		return false;
@@ -42,6 +49,16 @@ bindMapTapAction(map, event => {
 	activate(hit.layer, hit.marker.x, hit.marker.y);
 	return true;
 });
+
+export function bindMissionPointEditor(editPoint, exitEditing) {
+	pointEditor?.exitEditing();
+	const editor = { editPoint, exitEditing };
+	pointEditor = editor;
+	closeMenu();
+	return () => {
+		if (pointEditor === editor) pointEditor = undefined;
+	};
+}
 
 function activate(layer, x, y) {
 	const alreadyOpen = openLayer === layer && layer.menu.style.display !== "none";
@@ -65,6 +82,9 @@ export function bindMissionMenu({ icon, menu, getMarkers, setOpen, exitEditing }
 		event.stopPropagation();
 		if (event.detail > 1) return;
 		const bounds = icon.getBoundingClientRect();
+		// A folder's full-screen overlay intercepts map input even after the menu closes.
+		const folder = icon.closest(".folder_icon_container")?.closest(".modal_outer");
+		if (folder) closeModal(folder.id);
 		activate(layer, bounds.left, bounds.bottom);
 	});
 

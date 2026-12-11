@@ -18,11 +18,6 @@
 		</select>
 
 		<div class="spacer"></div>
-		<label for="{uniqueID}_base_link_frame">Robot Frame:</label>
-		<select id="{uniqueID}_base_link_frame" name="topic">
-			<option value="base_link">base_link</option>
-		</select>
-
 		<p class="comment">Choose the vehicle’s navigation frame for the output path.</p>
 
 		<hr class="dark_hr"/>
@@ -65,10 +60,11 @@
 
 		<p><strong>X/Y Axis:</strong> Edit the polygon.</p>
 		<ul>
-			<li><strong style="color:rgb(167, 255, 196)">Add Vertices:</strong> Click on the view area.</li>
+			<li><strong style="color:rgb(167, 255, 196)">Add Vertices:</strong> Tap around the survey boundary in order.</li>
 			<li><strong style="color:rgb(255, 185, 158)">Delete Vertices:</strong> Tap an existing vertex.</li>
 			<li><strong style="color:rgb(255, 254, 188)">Move Vertices:</strong> Drag an existing vertex to reposition it.</li>
-			<li><strong style="color:rgb(140, 255, 148)">Start (ST)</strong> and <strong style="color:rgb(255, 140, 140)">Finish (FIN)</strong> markers appear once 3 vertices exist. They can be dragged but not deleted.</li>
+			<li>Start and finish default to the sweep endpoints. Drag either marker to add a custom approach or departure.</li>
+			<li><button id="{uniqueID}_reset_endpoints" type="button">Reset start and finish</button></li>
 			<li><strong style="color: white">Snap to Grid:</strong> Hold the Shift key while dragging to snap to the pixel grid.</li>
 		</ul>
 

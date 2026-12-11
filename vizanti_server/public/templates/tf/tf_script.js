@@ -19,26 +19,21 @@ status.setWarn("No TF data received yet.");
 
 const canvas = document.getElementById('{uniqueID}_canvas');
 const ctx = canvas.getContext('2d', { colorSpace: 'srgb' });
+const visualViewport = window.visualViewport;
 
 const icon = document.getElementById("{uniqueID}_icon").getElementsByTagName('img')[0];
 
 const namesCheckbox = document.getElementById('{uniqueID}_shownames');
 const axesCheckbox = document.getElementById('{uniqueID}_showaxes');
 const linesCheckbox = document.getElementById('{uniqueID}_showlines');
-const scaleSlider = document.getElementById('{uniqueID}_scale');
-const scaleSliderValue = document.getElementById('{uniqueID}_scale_value');
 const originFrameBox = document.getElementById('{uniqueID}_origin_frame');
-
-scaleSlider.addEventListener('input', function () {
-	scaleSliderValue.textContent = this.value;
-});
 
 namesCheckbox.addEventListener('change', saveSettings);
 axesCheckbox.addEventListener('change', saveSettings);
 linesCheckbox.addEventListener('change', saveSettings);
-scaleSlider.addEventListener('change', saveSettings);
 
 let prev_transforms = new Set();
+let renderedFrameNames = new Set();
 let grouped_frames = [];
 let frame_visibility = {};
 let origin_frame = tf.fixed_frame;
@@ -52,10 +47,7 @@ if (settings.hasOwnProperty('{uniqueID}')) {
 	axesCheckbox.checked = loadedData.show_axes;
 	linesCheckbox.checked = loadedData.show_lines;
 
-	scaleSlider.value = loadedData.scale;
-	scaleSliderValue.textContent = scaleSlider.value;
-
-	frame_visibility = loadedData.frame_visibility;
+	frame_visibility = loadedData.frame_visibility ?? {};
 	origin_frame = loadedData.origin_frame ?? tf.fixed_frame;
 	syncGlobalFixedFrameSetting();
 	if(origin_frame !== "" && origin_frame !== tf.fixed_frame)
@@ -69,7 +61,6 @@ function saveSettings() {
 		show_names: namesCheckbox.checked,
 		show_axes: axesCheckbox.checked,
 		show_lines: linesCheckbox.checked,
-		scale: parseFloat(scaleSlider.value),
 		frame_visibility: frame_visibility,
 		origin_frame: origin_frame
 	};
@@ -113,10 +104,10 @@ originFrameBox.addEventListener("click", setOriginFrameList);
 
 // Rendering
 
-async function drawLines(relative, absolute){
+async function drawLines(relative, absolute, screenPixel){
 
 	ctx.strokeStyle = "#eba834";
-	ctx.lineWidth = 1*parseFloat(scaleSlider.value);
+	ctx.lineWidth = screenPixel;
 	ctx.beginPath();
 
 	Object.keys(absolute).forEach(key => {
@@ -141,8 +132,8 @@ async function drawLines(relative, absolute){
 					y: parent.translation.y,
 				});
 	
-				ctx.moveTo(parseInt(point.x), parseInt(point.y));
-				ctx.lineTo(parseInt(parentpoint.x), parseInt(parentpoint.y));
+				ctx.moveTo(point.x, point.y);
+				ctx.lineTo(parentpoint.x, parentpoint.y);
 			}
 		}	
 	});
@@ -151,16 +142,16 @@ async function drawLines(relative, absolute){
 
 }
 
-async function drawText(absolute){
-
+async function drawText(absolute, screenPixel){
 	ctx.lineJoin = 'round';
 	ctx.miterLimit = 2;
-	ctx.font = (12*parseFloat(scaleSlider.value))+"px Monospace";
+	ctx.font = `${12 * screenPixel}px monospace`;
 	ctx.textAlign = "center";
+	ctx.textBaseline = "top";
 	ctx.fillStyle = "white";
 
 	ctx.strokeStyle = "#161B21";
-	ctx.lineWidth = 5*parseFloat(scaleSlider.value);
+	ctx.lineWidth = 5 * screenPixel;
 
 	Object.keys(absolute).forEach(key => {
 
@@ -174,12 +165,13 @@ async function drawText(absolute){
 			y: transform.translation.y,
 		});
 
-		ctx.strokeText(key, point.x, point.y+15);
-		ctx.fillText(key, point.x, point.y+15);	
+		const labelY = point.y + 3 * screenPixel;
+		ctx.strokeText(key, point.x, labelY);
+		ctx.fillText(key, point.x, labelY);
 	});
 }
 
-function getBasis(rotation, translation, unit) {
+function getBasis(rotation, translation, axisLength) {
 	const w = rotation.w;
 	const x = rotation.x;
 	const y = rotation.y;
@@ -208,22 +200,18 @@ function getBasis(rotation, translation, unit) {
 	const v3y = v1z * v2x - v1x * v2z;
 	const v3z = v1x * v2y - v1y * v2x;
 
-	const tx = translation.x;
-	const ty = translation.y;
-
-	// Return flat array instead of nested objects
-	const origin = view.fixedToScreen({x: tx, y: ty});
-	const vx = view.fixedToScreen({x: tx + v1x * unit, y: ty + v1y * unit});
-	const vy = view.fixedToScreen({x: tx + v2x * unit, y: ty + v2y * unit});
-	const vz = view.fixedToScreen({x: tx + v3x * unit, y: ty + v3y * unit});
+	// Project the origin in map coordinates, then draw the rotated axes in screen coordinates.
+	const origin = view.fixedToScreen(translation);
+	const vx = { x: origin.x + v1x * axisLength, y: origin.y - v1y * axisLength };
+	const vy = { x: origin.x + v2x * axisLength, y: origin.y - v2y * axisLength };
+	const vz = { x: origin.x + v3x * axisLength, y: origin.y - v3y * axisLength };
 
 	// Store as flat structure for better cache locality
 	return [origin, vx, vy, vz, v3z < 0];
 }
 
-function drawAxes(absolute) {
-	const unit = view.getPixelsInMapUnits(30 * parseFloat(scaleSlider.value));
-	const lineWidth = 2 * parseFloat(scaleSlider.value);
+function drawAxes(absolute, screenPixel) {
+	const axisLength = 20 * screenPixel;
 	
 	const frame_keys = Object.keys(absolute);
 	const vectors = [];
@@ -233,17 +221,17 @@ function drawAxes(absolute) {
 		if (!transform || !transform.translation || !transform.rotation) {
 			continue;
 		}
-		vectors.push(getBasis(transform.rotation, transform.translation, unit));
+		vectors.push(getBasis(transform.rotation, transform.translation, axisLength));
 	}
-	ctx.lineWidth = lineWidth;
+	ctx.lineWidth = 2 * screenPixel;
 
 	// Red X
 	ctx.strokeStyle = "#E0000B";
 	ctx.beginPath();
 	for (let i = 0; i < vectors.length; i++) {
 		const p = vectors[i];
-		ctx.moveTo(p[0].x | 0, p[0].y | 0); // Bitwise OR for fast int conversion
-		ctx.lineTo(p[1].x | 0, p[1].y | 0);
+		ctx.moveTo(p[0].x, p[0].y);
+		ctx.lineTo(p[1].x, p[1].y);
 	}
 	ctx.stroke();
 
@@ -252,8 +240,8 @@ function drawAxes(absolute) {
 	ctx.beginPath();
 	for (let i = 0; i < vectors.length; i++) {
 		const p = vectors[i];
-		ctx.moveTo(p[0].x | 0, p[0].y | 0);
-		ctx.lineTo(p[2].x | 0, p[2].y | 0);
+		ctx.moveTo(p[0].x, p[0].y);
+		ctx.lineTo(p[2].x, p[2].y);
 	}
 	ctx.stroke();
 
@@ -263,8 +251,8 @@ function drawAxes(absolute) {
 	for (let i = 0; i < vectors.length; i++) {
 		const p = vectors[i];
 		if (!p[4]) {
-			ctx.moveTo(p[0].x | 0, p[0].y | 0);
-			ctx.lineTo(p[3].x | 0, p[3].y | 0);
+			ctx.moveTo(p[0].x, p[0].y);
+			ctx.lineTo(p[3].x, p[3].y);
 		}
 	}
 	ctx.stroke();
@@ -275,8 +263,8 @@ function drawAxes(absolute) {
 	for (let i = 0; i < vectors.length; i++) {
 		const p = vectors[i];
 		if (p[4]) {
-			ctx.moveTo(p[0].x | 0, p[0].y | 0);
-			ctx.lineTo(p[3].x | 0, p[3].y | 0);
+			ctx.moveTo(p[0].x, p[0].y);
+			ctx.lineTo(p[3].x, p[3].y);
 		}
 	}
 	ctx.stroke();
@@ -288,7 +276,8 @@ let visibleRelativeKeys = new Set();
 let visibleAbsoluteKeys = new Set();
 
 async function drawFrames() {
-	ctx.clearRect(0, 0, canvas.width, canvas.height);
+	if (!canvas.isConnected) return;
+	ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
 	const relative = Object.fromEntries(
 		[...visibleRelativeKeys].map(k => [k, tf.transforms[k]])
@@ -296,15 +285,17 @@ async function drawFrames() {
 	const absolute = Object.fromEntries(
 		[...visibleAbsoluteKeys].map(k => [k, tf.absoluteTransforms[k]])
 	);
+	// Cancel browser magnification for the axes, strokes and labels.
+	const screenPixel = 1 / (visualViewport?.scale || 1);
 
 	if(linesCheckbox.checked)
-		drawLines(relative, absolute);
+		drawLines(relative, absolute, screenPixel);
 
 	if(axesCheckbox.checked)
-		drawAxes(absolute);
+		drawAxes(absolute, screenPixel);
 
 	if(namesCheckbox.checked)
-		drawText(absolute);
+		drawText(absolute, screenPixel);
 }
 
 function updateVisibility(){
@@ -367,6 +358,8 @@ function updateGUI(){
 		checkbox.addEventListener('change', (event) => {
 			frame_visibility[key] = event.target.checked;
 			saveSettings();
+			updateVisibility();
+			drawFrames();
 		});
 
 		const frame = tf.transforms[key];
@@ -427,6 +420,7 @@ function updateGUI(){
 
 		framesDiv.appendChild(document.createElement('br'));
 	}
+	drawFrames();
 }
 
 document.getElementById('{uniqueID}_enable_all').addEventListener('click',  async () => {
@@ -464,13 +458,31 @@ icon.addEventListener("click", () => {
 });
 
 function resizeScreen(){
-	canvas.height = window.innerHeight;
-	canvas.width = window.innerWidth;
+	const width = window.innerWidth;
+	const height = window.innerHeight;
+	if (!width || !height) return;
+	const pixelRatio = window.devicePixelRatio || 1;
+	const pixelWidth = Math.round(width * pixelRatio);
+	const pixelHeight = Math.round(height * pixelRatio);
+	if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+	if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+	// The canvas uses device pixels while map positions and label metrics use CSS pixels.
+	ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
 	drawFrames();
 }
 
+function refreshFrameLists() {
+	const frames = tf.frame_list;
+	if (frames.size === renderedFrameNames.size && [...frames].every(frame => renderedFrameNames.has(frame))) return;
+	renderedFrameNames = new Set(frames);
+	setOriginFrameList();
+	updateGUI();
+}
+
 window.addEventListener("tf_changed", ()=>{
-	status.setOK();
+	refreshFrameLists();
+	if (tf.frame_list.size) status.setOK();
+	else status.setWarn("No TF data received yet.");
 	drawFrames();
 });
 
@@ -479,12 +491,20 @@ window.addEventListener("tf_fixed_frame_changed", ()=>{
 	drawFrames();
 });
 
-setInterval(updateVisibility, 1000);
+// Static frames may be received only once, including during widget startup.
+setInterval(refreshFrameLists, 1000);
 
 window.addEventListener("view_changed", drawFrames);
 window.addEventListener('resize', resizeScreen);
 window.addEventListener('orientationchange', resizeScreen);
+visualViewport?.addEventListener("resize", drawFrames);
+window.addEventListener("remove_widget", function removeTfViewportListener(event) {
+	if (event.uniqueID !== "{uniqueID}") return;
+	visualViewport?.removeEventListener("resize", drawFrames);
+	window.removeEventListener("remove_widget", removeTfViewportListener);
+});
 
+refreshFrameLists();
 resizeScreen();
 setOriginFrameList();
 

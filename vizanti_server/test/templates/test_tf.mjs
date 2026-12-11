@@ -7,10 +7,10 @@ describe('tf plugin', function () {
         runTemplateContract('tf');
     });
 
-    it('projects an identity basis with translation and scale', function () {
-        const ctx = loadFunctions('tf', ['getBasis'], { view: { fixedToScreen: p => p } });
+    it('uses a fixed screen length for the axes in a zoomed view', function () {
+        const ctx = loadFunctions('tf', ['getBasis'], { view: { fixedToScreen: p => ({ x: p.x * 10, y: -p.y * 10 }) } });
         assert.deepStrictEqual(plain(ctx.getBasis({ w: 1, x: 0, y: 0, z: 0 }, { x: 3, y: 4 }, 2)),
-            [{ x: 3, y: 4 }, { x: 5, y: 4 }, { x: 3, y: 6 }, { x: 3, y: 4 }, false]);
+            [{ x: 30, y: -40 }, { x: 32, y: -40 }, { x: 30, y: -42 }, { x: 30, y: -40 }, false]);
     });
     it('registers new frames while respecting an explicitly hidden frame', function () {
         const ctx = loadFunctions('tf', ['updateVisibility'], { visibleRelativeKeys: new Set(['stale']), visibleAbsoluteKeys: new Set(['stale']),

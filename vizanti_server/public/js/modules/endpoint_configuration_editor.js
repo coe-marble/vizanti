@@ -437,10 +437,19 @@ export function createEndpointConfiguration({
 	endpointType = ENDPOINT_TYPE.TOPIC,
 	configuration = null,
 	getRobotModels = () => [],
+	legacyManualTfFrame,
 	signal,
 	onChange = () => {},
 }) {
 	let value = initialConfiguration(configuration);
+	const manualAdapter = value.manualAdapterConfiguration;
+	if (legacyManualTfFrame && (!manualAdapter || (manualAdapter.adapterId === "ros2"
+		&& (!manualAdapter.values.tfFrame || manualAdapter.values.tfFrame === "base_link")))) {
+		value.manualAdapterConfiguration = {
+			adapterId: "ros2",
+			values: { ...manualAdapter?.values, tfFrame: legacyManualTfFrame },
+		};
+	}
 	const root = document.createElement("div");
 	root.className = "endpoint-configuration-selector";
 	container.appendChild(root);
@@ -593,6 +602,11 @@ export function createEndpointConfiguration({
 			emitChange();
 		},
 		get value() { return value; },
+		get robotFrame() {
+			const adapterFrame = activeAdapterConfiguration()?.values.tfFrame;
+			return (value.mode === "robotmodel" ? selectedRobotModel()?.frame : adapterFrame)?.trim()
+				|| adapterFrame?.trim() || "";
+		},
 		get activeConfiguration() {
 			const adapterConfiguration = activeAdapterConfiguration();
 			if (!adapterConfiguration || !adapterConfiguration.adapterId || !value.endpointConfiguration) return null;

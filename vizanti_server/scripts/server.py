@@ -4,6 +4,8 @@ import os
 import threading
 import logging
 import json
+import math
+import re
 import gzip
 import hashlib
 import shutil
@@ -54,6 +56,65 @@ param_shell_command_max_timeout_seconds = 30
 bt_file_manager = BtFileManager()
 bt_run_manager = BtRunManager()
 service_handler = None
+manual_tf = None
+
+
+class ManualMapTransforms:
+	def __init__(self, ros_node):
+		from geometry_msgs.msg import TransformStamped
+		from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+		from tf2_msgs.msg import TFMessage
+
+		self.message_type = TFMessage
+		self.transform_type = TransformStamped
+		self.lock = threading.Lock()
+		self.observed_frames = set()
+		self.published_frames = {}
+		static_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+		                        reliability=ReliabilityPolicy.RELIABLE)
+		self.publisher = ros_node.create_publisher(TFMessage, '/tf_static', static_qos)
+		ros_node.create_subscription(TFMessage, '/tf_static', self.observe, QoSProfile(
+			depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+			reliability=ReliabilityPolicy.BEST_EFFORT))
+		ros_node.create_subscription(TFMessage, '/tf', self.observe, QoSProfile(
+			depth=100, reliability=ReliabilityPolicy.BEST_EFFORT))
+
+	def publish(self):
+		# Late subscribers receive all of Vizanti's frames in the latched message.
+		self.publisher.publish(self.message_type(transforms=list(self.published_frames.values())))
+
+	def observe(self, message):
+		with self.lock:
+			changed = False
+			for transform in message.transforms:
+				child = transform.child_frame_id
+				if self.published_frames.get(child) == transform:
+					continue
+				self.observed_frames.update((transform.header.frame_id, child))
+				if self.published_frames.pop(child, None) is not None:
+					changed = True
+			if changed:
+				self.publish()
+
+	def add(self, frame_id, translation, rotation):
+		with self.lock:
+			if frame_id in self.observed_frames or frame_id in self.published_frames:
+				return False
+			transform = self.transform_type()
+			transform.header.frame_id = 'earth'
+			transform.child_frame_id = frame_id
+			for axis, value in translation.items():
+				setattr(transform.transform.translation, axis, value)
+			for axis, value in rotation.items():
+				setattr(transform.transform.rotation, axis, value)
+			self.published_frames[frame_id] = transform
+			try:
+				self.publish()
+			except Exception:
+				del self.published_frames[frame_id]
+				raise
+			return True
+
 
 def get_public_dir():
 	p = Path(__file__).resolve()
@@ -205,13 +266,14 @@ def configure_ros_node(arguments):
 	"""Create the one ROS node used by the server when launched by ROS2."""
 	import rclpy
 
-	global node, param_base_url, param_port, param_port_rosbridge, param_compression
+	global node, manual_tf, param_base_url, param_port, param_port_rosbridge, param_compression
 	global param_default_widget_config, param_behavior_tree_folder, param_behavior_tree_runs_folder
 	global param_copy_demo_trees, param_demo_behavior_tree_source
 	global param_allow_shell_commands, param_shell_command_max_timeout_seconds
 
 	rclpy.init(args=arguments)
 	node = rclpy.create_node('vizanti_flask_node')
+	manual_tf = ManualMapTransforms(node)
 	node.declare_parameter('host', '0.0.0.0')
 	node.declare_parameter('port', param_port)
 	node.declare_parameter('port_rosbridge', param_port_rosbridge)
@@ -260,6 +322,34 @@ def api_error(message, status=400):
 def request_json_object():
 	payload = request.get_json(silent=True)
 	return payload if isinstance(payload, dict) else None
+
+
+def add_manual_map_frame():
+	if manual_tf is None:
+		return api_error("ROS is unavailable on the Vizanti server.", 503)
+	payload = request_json_object() or {}
+	frame_id = payload.get('frameId')
+	if (not isinstance(frame_id, str) or frame_id == 'earth'
+	    or not re.fullmatch(r'[\w.-]+(?:/[\w.-]+)*', frame_id, re.ASCII)):
+		return api_error("Invalid manual map frame ID.")
+
+	def read_vector(name, axes):
+		values = payload.get(name)
+		if not isinstance(values, dict) or any(type(values.get(axis)) not in (int, float) for axis in axes):
+			raise ValueError(f"Invalid {name}.")
+		vector = {axis: float(values[axis]) for axis in axes}
+		if not all(math.isfinite(value) for value in vector.values()):
+			raise ValueError(f"Invalid {name}.")
+		return vector
+
+	try:
+		translation = read_vector('translation', 'xyz')
+		rotation = read_vector('rotation', 'xyzw')
+		if not math.isclose(math.hypot(*rotation.values()), 1, abs_tol=1e-6):
+			raise ValueError("Invalid rotation quaternion.")
+	except (ValueError, OverflowError) as error:
+		return api_error(str(error))
+	return jsonify({"published": manual_tf.add(frame_id, translation, rotation)})
 
 
 def execute_shell_command():
@@ -522,6 +612,8 @@ def main(args=None):
 	app.add_url_rule(param_base_url + '/api/ros2/parameters', 'set_node_parameter', set_node_parameter, methods=['POST'])
 	app.add_url_rule(param_base_url + '/api/ros2/recording', 'recording_status', recording_status, methods=['GET'])
 	app.add_url_rule(param_base_url + '/api/ros2/recording', 'set_recording', set_recording, methods=['POST'])
+	app.add_url_rule(param_base_url + '/api/ros2/manual-map-frame', 'add_manual_map_frame',
+	                 add_manual_map_frame, methods=['POST'])
 	app.add_url_rule(param_base_url + '/api/openseamap/<layer>/<int:z>/<int:x>/<int:y>.png',
 	                 'openseamap_tile', get_openseamap_tile)
 	register_routes(app, param_base_url, bt_file_manager)

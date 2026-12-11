@@ -1,5 +1,5 @@
 const { bindContextAction } = await import(`${base_url}/js/modules/input_gestures.js`);
-const { bindMissionMenu } = await import(`${base_url}/js/modules/mission_menu.js`);
+const { bindMissionMenu, bindMissionPointEditor } = await import(`${base_url}/js/modules/mission_menu.js`);
 let viewModule = await import(`${base_url}/js/modules/view.js`);
 let endpointServiceModule = await import(`${base_url}/js/modules/endpoint_service.js`);
 let endpointEditorModule = await import(`${base_url}/js/modules/endpoint_configuration_editor.js`);
@@ -36,7 +36,7 @@ let missionVisible = true;
 let missionMarkers = [];
 let unbindMissionMenu;
 let drawProjection;
-let base_link_frame = find_base_frame();
+let legacyManualTfFrame;
 let seq = 0;
 let mode = "IDLE";
 let shift_pressed = false;
@@ -53,6 +53,7 @@ let survey_error = null;
 let survey_seq = 0;
 let survey_pending = null;
 let survey_busy = false;
+let survey_worker_failed = false;
 
 const INITIAL_MAX_LINES = 30;
 const INITIAL_MIN_LINES = 5;
@@ -100,6 +101,12 @@ deleteButton.addEventListener('click', async ()=>{
 	}
 });
 
+document.getElementById("{uniqueID}_reset_endpoints").addEventListener("click", () => {
+	start_marker = null;
+	end_marker = null;
+	update();
+});
+
 // Settings
 
 function defaultNavigationConfiguration(previousConfiguration) {
@@ -133,10 +140,13 @@ if(settings.hasOwnProperty("{uniqueID}")){
 	polygon = loaded_data.polygon ?? [];
 	missionReference = loaded_data.mission_georeference ?? null;
 	missionVisible = loaded_data.mission_visible !== false;
-	start_marker = loaded_data.start_marker ?? null;
-	end_marker = loaded_data.end_marker ?? null;
+	// Older layouts did not distinguish placed endpoints from automatically generated markers.
+	if (loaded_data.survey_endpoints_explicit === true) {
+		start_marker = loaded_data.start_marker ?? null;
+		end_marker = loaded_data.end_marker ?? null;
+	}
 	fixed_frame = loaded_data.fixed_frame ?? tf.fixed_frame;
-	base_link_frame = loaded_data.base_link_frame ?? "base_link";
+	legacyManualTfFrame = loaded_data.base_link_frame;
 
 	spacingBox.value = loaded_data.spacing ?? 1.0;
 	angleBox.value = loaded_data.angle ?? 0;
@@ -164,8 +174,8 @@ function saveSettings(){
 		fixed_frame: fixed_frame,
 		mission_georeference: missionReference,
 		mission_visible: missionVisible,
-		base_link_frame: base_link_frame,
 		polygon: polygon,
+		survey_endpoints_explicit: true,
 		start_marker: start_marker,
 		end_marker: end_marker,
 		spacing: spacingBox.value,
@@ -328,17 +338,22 @@ function countAllTransects(poly, angleRad, spacing){
 
 function requestSurvey(){
 	const revision = ++survey_seq;
-	if(polygon.length < 3 || !start_marker || !end_marker){
+	if (polygon.length < 3 || survey_worker_failed) {
 		survey_points = [];
 		transect_labels = [];
-		survey_error = null;
+		if (!survey_worker_failed) survey_error = null;
 		survey_pending = null;
 		return;
 	}
 
+	const editor = navigationCheckbox.checked ? navigationEditor : endpointConfigurationEditor;
+	const robotFrame = editor?.robotFrame;
+	const startHint = !start_marker && robotFrame
+		? getMissionProjection(true).fromFrame({ x: 0, y: 0, z: 0 }, robotFrame) : null;
 	survey_pending = {
 		seq: revision,
 		polygon: polygon,
+		start_hint: startHint,
 		start_marker: start_marker,
 		end_marker: end_marker,
 		spacing: Math.max(parseFloat(spacingBox.value) || 1.0, 0.05),
@@ -377,6 +392,16 @@ worker_thread.onmessage = (e) => {
 	drawSurvey();
 };
 
+worker_thread.onerror = () => {
+	survey_worker_failed = true;
+	survey_busy = false;
+	survey_pending = null;
+	survey_points = [];
+	transect_labels = [];
+	survey_error = "Could not load the survey generator. Reload Vizanti to try again.";
+	drawSurvey();
+};
+
 function autosizeSpacing(){
 	const poly = getCCWPolygon(polygon);
 	const angle = (parseInt(angleBox.value) || 0) * Math.PI / 180.0;
@@ -405,28 +430,6 @@ function update(){
 
 	if(polygon.length >= 3 && !was_polygon)
 		autosizeSpacing();
-
-	if(polygon.length >= 3 && (!start_marker || !end_marker)){
-		const origin = { x: 0, y: 0, z: 0 };
-		const robot = getMissionProjection(true).fromFrame(origin, base_link_frame) ?? origin;
-
-		const marker_offset = Math.max(parseFloat(spacingBox.value) || 2, 0.05);
-
-		if(!start_marker){
-			start_marker = {
-				x: robot.x - marker_offset,
-				y: robot.y,
-				z: robot.z
-			};
-		}
-		if(!end_marker){
-			end_marker = {
-				x: robot.x + marker_offset,
-				y: robot.y,
-				z: robot.z
-			};
-		}
-	}
 
 	requestSurvey();
 	drawSurvey();
@@ -566,7 +569,15 @@ function pointToScreen(point){
 }
 
 function screenToPoint(click){
-	return getMissionProjection(true).fromView(view.screenToFixed(click));
+	const manualFrame = georeferenceModule.localMapFrameId();
+	if (polygon.length === 0 && !missionReference && manualFrame && fixed_frame !== manualFrame) {
+		// A new mission on the manual map can use its ENU frame before ROS sees it.
+		fixed_frame = manualFrame;
+		refreshFrames();
+	}
+	const point = getMissionProjection(true).fromView(view.screenToFixed(click));
+	if (!point) status.setWarn("Select a mission frame connected to the view frame in Setup.");
+	return point;
 }
 
 const POLY_COLOR = "#ffae5d";
@@ -787,9 +798,11 @@ function drawSurvey(){
 		drawNode(pos, nodeColor, mode == "Z" ? formatZ(polygon[index].z)+"m" : "", 0.6);
 	});
 
-	if(polygon.length >= 3 && start_marker && end_marker){
-		const sm = pointToScreen(start_marker);
-		const em = pointToScreen(end_marker);
+	const start = start_marker ?? survey_points[0];
+	const finish = end_marker ?? survey_points.at(-1);
+	if (polygon.length >= 3 && start && finish) {
+		const sm = pointToScreen(start);
+		const em = pointToScreen(finish);
 		missionMarkers.push(sm, em);
 		drawNode(sm, active ? "#c8ffd4" : START_COLOR, mode == "Z" ? formatZ(start_marker.z)+"m" : "", 0.7);
 		drawNode(em, active ? "#ffd2ce" : END_COLOR, mode == "Z" ? formatZ(end_marker.z)+"m" : "", 0.7);
@@ -809,28 +822,33 @@ function drawSurvey(){
 
 // Input handling
 
-let start_stamp = undefined;
 let start_point = undefined;
-let delta = undefined;
+let pointDragStarted = false;
+let unbindPointEditor;
 let drag_target = null;
 let drag_point_z = 0;
 
 function getEditablePoints(){
 	const list = polygon.map((p, i) => ({point: p, type: "poly", index: i}));
-	if(polygon.length >= 3 && start_marker && end_marker){
-		list.push({point: start_marker, type: "start", index: -1});
-		list.push({point: end_marker, type: "end", index: -1});
+	if (polygon.length >= 3) {
+		const start = start_marker ?? survey_points[0];
+		const finish = end_marker ?? survey_points.at(-1);
+		if (start) list.push({ point: start, type: "start" });
+		if (finish) list.push({ point: finish, type: "end" });
 	}
 	return list;
 }
 
 function findTarget(screenpos){
 	let found = null;
-	const radius = mode == "Z" ? 20 : 15;
+	let nearest = mode === "Z" ? 20 : 15;
 	for (const entry of getEditablePoints()) {
 		const sp = pointToScreen(entry.point);
-		if(Math.hypot(sp.x - screenpos.x, sp.y - screenpos.y) < radius)
+		const distance = Math.hypot(sp.x - screenpos.x, sp.y - screenpos.y);
+		if (distance < nearest) {
+			nearest = distance;
 			found = entry;
+		}
 	}
 	return found;
 }
@@ -858,6 +876,11 @@ function linearToStepScale(y){
 }
 
 function startDrag(event){
+	if (event.touches ? event.touches.length !== 1 : event.button !== 0) {
+		endDrag();
+		return;
+	}
+
 	const { clientX, clientY } = event.touches ? event.touches[0] : event;
 	start_point = {x: clientX, y: clientY};
 
@@ -866,12 +889,25 @@ function startDrag(event){
 		view.setInputMovementEnabled(false);
 		drag_point_z = drag_target.point.z;
 	}
+}
 
-	start_stamp = new Date();
+function makeDraggedMarkerExplicit() {
+	// Automatic handles are the generated path endpoints until the operator moves them.
+	if (drag_target.type === "start") {
+		start_marker ??= { ...drag_target.point };
+		drag_target.point = start_marker;
+	} else if (drag_target.type === "end") {
+		end_marker ??= { ...drag_target.point };
+		drag_target.point = end_marker;
+	}
 }
 
 function drag(event){
+	if (!start_point || (event.touches && event.touches.length !== 1)) return;
 	let { clientX, clientY } = event.touches ? event.touches[0] : event;
+	// Give a short tap to the map gesture handler without moving the point first.
+	if (!pointDragStarted && Math.hypot(clientX - start_point.x, clientY - start_point.y) <= 10) return;
+	pointDragStarted = true;
 
 	if(shift_pressed){
 		clientX = Math.round(clientX/20) * 20;
@@ -881,22 +917,16 @@ function drag(event){
 	if(mode == "XY" && drag_target){
 		const newpos = screenToPoint({x: clientX, y: clientY});
 		if (!newpos) return;
+		makeDraggedMarkerExplicit();
 		drag_target.point.x = newpos.x;
 		drag_target.point.y = newpos.y;
 		requestSurvey();
 		drawSurvey();
 	}
 
-	if (start_point === undefined)
-		return;
-
-	delta = {
-		x: start_point.x - clientX,
-		y: start_point.y - clientY,
-	};
-
 	if(mode == "Z" && drag_target){
-		let z = drag_point_z + linearToStepScale(delta.y * 1.25);
+		makeDraggedMarkerExplicit();
+		let z = drag_point_z + linearToStepScale((start_point.y - clientY) * 1.25);
 
 		if(z > 9999.99)
 			z = 9999;
@@ -914,81 +944,68 @@ function drag(event){
 	}
 }
 
-function endDrag(event){
-
+function endDrag(){
 	if(drag_target){
 		view.setInputMovementEnabled(true);
 		drag_target = null;
-		saveSettings();
+		if (pointDragStarted) saveSettings();
 	}
-
-	let moveDist = 0;
-	if(delta !== undefined){
-		moveDist = Math.hypot(delta.x, delta.y);
-	}
-
-	if(moveDist < 10 && new Date() - start_stamp < 300 && mode == "XY"){
-
-		start_stamp = new Date("2010-3-2"); //debounce
-
-		const touch = event.changedTouches?.[0] ?? event.touches?.[0] ?? event;
-		let { clientX, clientY } = touch;
-
-		if(shift_pressed){
-			clientX = Math.round(clientX/20) * 20;
-			clientY = Math.round(clientY/20) * 20;
-		}
-
-		const newpoint = {x: clientX, y: clientY};
-		const target = findTarget(newpoint);
-
-		if(target){
-			// start/end markers can be dragged but not deleted
-			if(target.type == "poly") {
-				polygon.splice(target.index, 1);
-				if (polygon.length === 0) {
-					start_marker = null;
-					end_marker = null;
-					missionReference = null;
-				}
-			}
-		}else{
-			const p = screenToPoint(newpoint);
-			if (!p) return;
-
-			if(polygon.length >= 3){
-				// insert at the edge where the detour is smallest, so far away clicks
-				// extend the nearest side instead of appending and self-intersecting
-				let before = 1, bestCost = Infinity;
-				for (let i = 0; i < polygon.length; i++) {
-					const a = polygon[i];
-					const b = polygon[(i+1) % polygon.length];
-					const cost = Math.hypot(p.x - a.x, p.y - a.y) + Math.hypot(b.x - p.x, b.y - p.y) - Math.hypot(b.x - a.x, b.y - a.y);
-					if(cost < bestCost){
-						bestCost = cost;
-						before = i + 1;
-					}
-				}
-
-				const p0 = polygon[before-1];
-				const p1 = polygon[before % polygon.length];
-				const distP0P1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-				const distP0P = Math.hypot(p.x - p0.x, p.y - p0.y);
-				p.z = distP0P1 > 0 ? p0.z + Math.min(distP0P / distP0P1, 1) * (p1.z - p0.z) : p0.z;
-				polygon.splice(before, 0, p);
-			}else{
-				if (polygon.length > 0)
-					p.z = polygon[polygon.length-1].z;
-				polygon.push(p);
-			}
-		}
-		update();
-	}else{
-		drawSurvey();
-	}
-
 	start_point = undefined;
-	delta = undefined;
+	pointDragStarted = false;
+}
+
+function editPoint(event) {
+	if (mode !== "XY") return;
+	let { clientX, clientY } = event;
+	if(shift_pressed){
+		clientX = Math.round(clientX/20) * 20;
+		clientY = Math.round(clientY/20) * 20;
+	}
+
+	const newpoint = {x: clientX, y: clientY};
+	const target = findTarget(newpoint);
+
+	if(target){
+		// start/end markers can be dragged but not deleted
+		if(target.type == "poly") {
+			polygon.splice(target.index, 1);
+			if (polygon.length === 0) {
+				start_marker = null;
+				end_marker = null;
+				missionReference = null;
+			}
+		}
+	}else{
+		const p = screenToPoint(newpoint);
+		if (!p) return;
+
+		if(polygon.length >= 3 && event.pointerType !== "touch"){
+			// insert at the edge where the detour is smallest, so far away clicks
+			// extend the nearest side instead of appending and self-intersecting
+			let before = 1, bestCost = Infinity;
+			for (let i = 0; i < polygon.length; i++) {
+				const a = polygon[i];
+				const b = polygon[(i+1) % polygon.length];
+				const cost = Math.hypot(p.x - a.x, p.y - a.y) + Math.hypot(b.x - p.x, b.y - p.y) - Math.hypot(b.x - a.x, b.y - a.y);
+				if(cost < bestCost){
+					bestCost = cost;
+					before = i + 1;
+				}
+			}
+
+			const p0 = polygon[before-1];
+			const p1 = polygon[before % polygon.length];
+			const distP0P1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+			const distP0P = Math.hypot(p.x - p0.x, p.y - p0.y);
+			p.z = distP0P1 > 0 ? p0.z + Math.min(distP0P / distP0P1, 1) * (p1.z - p0.z) : p0.z;
+			polygon.splice(before, 0, p);
+		}else{
+			if (polygon.length > 0)
+				p.z = polygon[polygon.length-1].z;
+			polygon.push(p);
+		}
+	}
+	update();
 }
 
 function resizeScreen(){
@@ -1018,12 +1035,9 @@ window.addEventListener("tf_changed", ()=>{
 	}
 });
 
-view_container.addEventListener("mouseleave", (event) => {
-	delta = undefined;
-	endDrag(event);
-});
-
 function addListeners(){
+	unbindPointEditor ??= bindMissionPointEditor(editPoint, () => setMode("IDLE"));
+	view_container.addEventListener('mouseleave', endDrag);
 	view_container.addEventListener('mousedown', startDrag);
 	view_container.addEventListener('mousemove', drag);
 	view_container.addEventListener('mouseup', endDrag);
@@ -1031,9 +1045,14 @@ function addListeners(){
 	view_container.addEventListener('touchstart', startDrag);
 	view_container.addEventListener('touchmove', drag);
 	view_container.addEventListener('touchend', endDrag);
+	view_container.addEventListener('touchcancel', endDrag);
 }
 
 function removeListeners(){
+	unbindPointEditor?.();
+	unbindPointEditor = undefined;
+	endDrag();
+	view_container.removeEventListener('mouseleave', endDrag);
 	view_container.removeEventListener('mousedown', startDrag);
 	view_container.removeEventListener('mousemove', drag);
 	view_container.removeEventListener('mouseup', endDrag);
@@ -1041,6 +1060,7 @@ function removeListeners(){
 	view_container.removeEventListener('touchstart', startDrag);
 	view_container.removeEventListener('touchmove', drag);
 	view_container.removeEventListener('touchend', endDrag);
+	view_container.removeEventListener('touchcancel', endDrag);
 }
 
 function setMode(newmode){
@@ -1093,17 +1113,11 @@ window.addEventListener("keyup", handleKeyUp);
 
 // Frames
 const fixedFrameBox = document.getElementById("{uniqueID}_fixed_frame");
-const baseLinkFrameBox = document.getElementById("{uniqueID}_base_link_frame");
 
 fixedFrameBox.addEventListener("change", (event) => {
 	getMissionProjection(polygon.length > 0);
 	fixed_frame = fixedFrameBox.value;
 	update();
-});
-
-baseLinkFrameBox.addEventListener("change", (event) => {
-	base_link_frame = baseLinkFrameBox.value;
-	saveSettings();
 });
 
 for (const el of [spacingBox, angleBox, turnaroundBox]) {
@@ -1112,48 +1126,22 @@ for (const el of [spacingBox, angleBox, turnaroundBox]) {
 crosshatchCheckbox.addEventListener("change", update);
 directTransitCheckbox.addEventListener("change", update);
 
-function find_base_frame(){
-	for (const key of tf.frame_list.values()) {
-		if (key.includes("base_link")) {
-			return key
-		}
-	}
-	for (const key of tf.frame_list.values()) {
-		if (key.includes("base_footprint")) {
-			return key
-		}
-	}
-	for (const key of tf.frame_list.values()) {
-		if (key.includes("base")) {
-			return key
-		}
-	}
-	return "base_link";
-}
-
 function refreshFrames(){
 	let framelist = "";
-	for (const key of tf.frame_list.values()) {
+	const frames = new Set(tf.frame_list);
+	const manualFrame = georeferenceModule.localMapFrameId();
+	if (manualFrame) frames.add(manualFrame);
+	for (const key of frames) {
 		framelist += "<option value='"+key+"'>"+key+"</option>"
 	}
 	fixedFrameBox.innerHTML = framelist;
 
-	if(tf.frame_list.has(fixed_frame)){
+	if(frames.has(fixed_frame)){
 		fixedFrameBox.value = fixed_frame;
 	}else{
 		framelist += "<option value='"+fixed_frame+"'>"+fixed_frame+"</option>"
 		fixedFrameBox.innerHTML = framelist;
 		fixedFrameBox.value = fixed_frame;
-	}
-
-	baseLinkFrameBox.innerHTML = framelist;
-
-	if(tf.frame_list.has(base_link_frame)){
-		baseLinkFrameBox.value = base_link_frame;
-	}else{
-		framelist += "<option value='"+base_link_frame+"'>"+base_link_frame+"</option>"
-		baseLinkFrameBox.innerHTML = framelist;
-		baseLinkFrameBox.value = base_link_frame;
 	}
 }
 
@@ -1163,6 +1151,7 @@ endpointConfigurationEditor = createEndpointConfiguration({
 	guiMessageType: endpointMessageType,
 	endpointType: "topic",
 	configuration: endpointConfiguration,
+	legacyManualTfFrame,
 	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
 	onChange(configuration) {
 		endpointConfiguration = configuration;
@@ -1174,6 +1163,7 @@ navigationEditor = createEndpointConfiguration({
 	endpointService,
 	endpointType: "action",
 	configuration: navigationConfiguration,
+	legacyManualTfFrame,
 	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
 	onChange(configuration) {
 		navigationConfiguration = configuration;
@@ -1252,7 +1242,9 @@ drop_visibility.addEventListener("click", () => {
 drop_start.addEventListener("click", (event) => {
 	if(survey_busy || survey_pending){
 		status.setWarn("Path is still generating, try again in a moment.");
-	}else if(survey_points.length == 0){
+	} else if (survey_error) {
+		status.setError(survey_error);
+	} else if(survey_points.length == 0){
 		status.setWarn("No survey path to send, define a polygon with at least 3 vertices.");
 	}else{
 		sendMessage(survey_points);
@@ -1266,11 +1258,13 @@ drop_stop.addEventListener("click", (event) => {
 });
 
 drop_xy.addEventListener("click", (event) => {
+	if (!missionVisible) setMissionVisible(true);
 	setMode("XY");
 	dropdown_visibility(false);
 });
 
 drop_z.addEventListener("click", (event) => {
+	if (!missionVisible) setMissionVisible(true);
 	setMode("Z");
 	dropdown_visibility(false);
 });

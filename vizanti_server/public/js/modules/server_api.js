@@ -51,4 +51,7 @@ export const serverApi = Object.freeze({
 	setRecording(request) {
 		return post("/api/ros2/recording", request);
 	},
+	addManualMapFrame(frame) {
+		return post("/api/ros2/manual-map-frame", frame);
+	},
 });

@@ -574,9 +574,8 @@ function generateSurvey(){
 	const start_marker = params.start_marker;
 	const end_marker = params.end_marker;
 
-	if(polygon.length < 3 || !start_marker || !end_marker)
+	if(polygon.length < 3)
 		return {survey_points: [], transect_labels: [], error: null};
-
 	const spacing = Math.max(params.spacing, 0.05);
 	const angle = params.angle;
 	const turnaround = Math.max(params.turnaround, 0);
@@ -584,6 +583,8 @@ function generateSurvey(){
 	transect_labels = [];
 
 	const poly = getCCWPolygon(polygon);
+	// A robot outside the area can guide the sweep order without adding a transit leg.
+	const entry = start_marker ?? (params.start_hint ? closestOnPolygon(poly, params.start_hint) : poly[0]);
 
 	let total = countTransects(poly, angle, spacing);
 	if(params.crosshatch)
@@ -598,34 +599,34 @@ function generateSurvey(){
 	const cost = makeCostCache(outer, needsRoute);
 
 	const crossesInterior = makeInteriorCheck(poly, spacing, tolerance);
-	const startApproach = params.direct_transit || pointInPolygon(poly, start_marker) ? null : crossesInterior;
-	const endApproach = params.direct_transit || pointInPolygon(poly, end_marker) ? null : crossesInterior;
+	const startApproach = start_marker && !params.direct_transit && !pointInPolygon(poly, start_marker) ? crossesInterior : null;
+	const endApproach = end_marker && !params.direct_transit && !pointInPolygon(poly, end_marker) ? crossesInterior : null;
 
 	const mainSegments = generateTransects(poly, angle, spacing, turnaround);
 	if(mainSegments.length == 0)
 		return {survey_points: [], transect_labels: [], error: null};
 
 	const path = [];
-	pushUnique(path, start_marker);
+	if (start_marker) pushUnique(path, start_marker);
 
 	if(params.crosshatch){
-		const pass = orderSegments(mainSegments, start_marker, null, cost);
+		const pass = orderSegments(mainSegments, entry, null, cost);
 		appendTransects(path, pass, outer, needsRoute, startApproach);
 
 		const crossSegments = generateTransects(poly, angle + Math.PI/2, spacing, turnaround);
 		const cross = orderSegments(crossSegments, path[path.length-1], end_marker, cost);
 		appendTransects(path, cross, outer, needsRoute, null);
 	}else{
-		const pass = orderSegments(mainSegments, start_marker, end_marker, cost);
+		const pass = orderSegments(mainSegments, entry, end_marker, cost);
 		appendTransects(path, pass, outer, needsRoute, startApproach);
 	}
 
 	// connect to the end marker, directly when allowed, along the boundary otherwise
 	const last = path[path.length-1];
 
-	if(endApproach != null){
+	if (endApproach) {
 		pushApproach(path, last, end_marker, outer, endApproach);
-	}else{
+	} else if (end_marker) {
 		if(!params.direct_transit && needsRoute(last, end_marker)){
 			const exit = closestOnPolygon(outer, last);
 			const depart = closestOnPolygon(outer, end_marker);

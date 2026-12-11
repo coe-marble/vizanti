@@ -9,6 +9,7 @@ let StatusModule = await import(`${base_url}/js/modules/status.js`);
 let vehicleSelectionModule = await import(`${base_url}/js/modules/vehicle_selection.js`);
 let georeferenceModule = await import(`${base_url}/js/modules/mission_georeference.js`);
 const chartModule = await import(`${base_url}/js/modules/openseamap.js`);
+const { serverApi } = await import(`${base_url}/js/modules/server_api.js`);
 
 let view = viewModule.view;
 let endpointService = endpointServiceModule.endpointService;
@@ -40,6 +41,9 @@ const gotoActions = new Map();
 let stopNavigationPending = false;
 let useManualFix = false;
 let manualOrigin = null;
+let confirmedManualFrame;
+let manualFrameRequestKey;
+let manualFramePublicationError;
 let endpointConfigurationEditor;
 let gotoTopicEndpointConfigurationEditor;
 const navSatFixMessageType = guiMessages.GUI_MESSAGE_TYPE.NAV_SAT_FIX;
@@ -214,6 +218,12 @@ function updateFixSourceVisibility() {
 }
 
 function setFixSource(manual) {
+	if (useManualFix !== manual) {
+		map_fix = undefined;
+		enu_origin = undefined;
+		scheduleDraw();
+		window.dispatchEvent(new Event("map_georeference_changed"));
+	}
 	useManualFix = manual;
 	updateFixSourceVisibility();
 	if (mapSubscription !== undefined) {
@@ -321,11 +331,17 @@ function updateTileRequests(tiles) {
 		tileRequestTimer = setTimeout(() => navsat.setVisibleTiles("{uniqueID}", tiles), 120);
 	}
 }
-function setDrawStatusOK(){
-	if (!preserveStatusThroughNextDraw) {
-		status.setOK();
-	} else {
+function updateDrawStatus() {
+	if (preserveStatusThroughNextDraw) {
 		preserveStatusThroughNextDraw = false;
+		return;
+	}
+	if (manualFramePublicationError?.key === manualFrameKey(map_fix) && useManualFix) {
+		status.setWarn(manualFramePublicationError.message);
+	} else if (map_fix.frame.localOnly) {
+		status.setWarn(`Displaying local map for "${map_fix.frameId}" without TF alignment.`);
+	} else {
+		status.setOK();
 	}
 }
 
@@ -373,6 +389,7 @@ if(settings.hasOwnProperty("{uniqueID}")){
 
 	tileServerString.value = server_url;
 	manualOrigin = loaded_data.manual_origin ?? null;
+	confirmedManualFrame = loaded_data.confirmed_manual_frame;
 	if (manualOrigin) {
 		const { latitude, longitude, altitude } = manualOrigin.datum;
 		manualFixFrameInput.value = manualOrigin.frameId;
@@ -406,6 +423,7 @@ function saveSettings(){
 		goto_action_endpoint_configuration: gotoActionEndpointConfiguration,
 		use_manual_fix: useManualFix,
 		manual_origin: manualOrigin,
+		confirmed_manual_frame: confirmedManualFrame,
 		server_url: server_url,
 		openseamap_layers: { ...chartOptions },
 		opacity: opacitySlider.value,
@@ -416,7 +434,15 @@ function saveSettings(){
 }
 
 function getMapFixTransform(fix) {
-	const transform = tf.getAbsoluteTransform({ frameId: fix.frameId, stamp: fix.stamp });
+	// The TF cache can contain a partial transform for frames in disconnected trees.
+	const disconnected = useManualFix && fix.frameId !== tf.fixed_frame
+		&& tf.findPath(fix.frameId, tf.fixed_frame).includes(null);
+	const transform = disconnected ? null : tf.getAbsoluteTransform({ frameId: fix.frameId, stamp: fix.stamp });
+	if (!transform && useManualFix) {
+		// Use the manual frame's own ENU axes and anchor until TF can align it with the view.
+		const localFrame = tf.getZeroFrame();
+		return { ...localFrame, translation: fix.position ?? localFrame.translation, localOnly: true };
+	}
 	if (!transform || !fix.position) return transform;
 	// The saved anchor is relative to the fix frame. Resolve it in the current view frame.
 	const { translation, rotation } = transform;
@@ -425,6 +451,40 @@ function getMapFixTransform(fix) {
 		translation: { x: translation.x + offset.x, y: translation.y + offset.y, z: translation.z + offset.z },
 		rotation,
 	};
+}
+
+function manualFrameKey({ frameId, latitude, longitude, altitude }) {
+	return JSON.stringify([frameId, latitude, longitude, altitude]);
+}
+
+async function publishManualFrame() {
+	if (!useManualFix || !map_fix || map_fix.frameId === "earth") return;
+	const key = manualFrameKey(map_fix);
+	if (confirmedManualFrame !== key || manualFrameRequestKey === key) return;
+	manualFrameRequestKey = key;
+	manualFramePublicationError = undefined;
+	const { sLat, cLat, sLon, cLon, ecef } = enu_origin;
+	// The columns are east, north and up expressed in Earth-centered coordinates.
+	const rotation = Quaternion.fromMatrix([
+		-sLon, -sLat * cLon, cLat * cLon,
+		cLon, -sLat * sLon, cLat * sLon,
+		0, cLat, sLat,
+	]);
+	const anchorOffset = tf.applyRotation(map_fix.position, rotation, false);
+	const frameId = map_fix.frameId;
+	try {
+		await serverApi.addManualMapFrame({
+			frameId,
+			translation: { x: ecef.x - anchorOffset.x, y: ecef.y - anchorOffset.y, z: ecef.z - anchorOffset.z },
+			rotation: { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w },
+		});
+	} catch (error) {
+		if (manualFrameRequestKey !== key) return;
+		manualFrameRequestKey = undefined;
+		manualFramePublicationError = { key, message: `Using local frame "${frameId}". The Vizanti server could not publish it to ROS.` };
+		console.error("Could not publish the manual map frame:", error);
+		scheduleDraw();
+	}
 }
 
 function refreshMapFixFrame(){
@@ -820,7 +880,7 @@ async function drawTiles(){
 
 	if(opacitySlider.value == 0.0){
 		updateTileRequests(new Map());
-		setDrawStatusOK();
+		updateDrawStatus();
 		return;
 	}
 
@@ -943,7 +1003,7 @@ async function drawTiles(){
 		ctx.fillText(copyright, 5, hei-5);
 	}
 
-	setDrawStatusOK();
+	updateDrawStatus();
 }
 
 const COVARIANCE_TYPE = {
@@ -1054,10 +1114,12 @@ function updateFixData(){
 function handleGotoPoint(pointX, pointY) {
 	const configuration = getGotoPointConfiguration();
 	if (!configuration?.endpoint) return;
+	const localFrame = useManualFix && map_fix && getMapFixTransform(map_fix)?.localOnly;
+	const sourceFrame = localFrame ? map_fix.frameId : tf.fixed_frame;
 	const rect = canvas.getBoundingClientRect();
 	const mapPoint = view.screenToFixed({ x: pointX - rect.left, y: pointY - rect.top });
 	if (configuration.endpointType === "action") {
-		void publishGotoPoint(configuration, mapPoint);
+		void publishGotoPoint(configuration, mapPoint, undefined, sourceFrame);
 		return;
 	}
 	if (!map_fix || !enu_origin) {
@@ -1075,7 +1137,7 @@ function handleGotoPoint(pointX, pointY) {
 	const displayedLocal = ignoreRotationCheckbox.checked
 		? d : tf.applyRotation(d, frame.rotation, true);
 	const lla = Navsat.enuGroundToLla(displayedLocal.x, displayedLocal.y, enu_origin);
-	void publishGotoPoint(configuration, mapPoint, lla);
+	void publishGotoPoint(configuration, mapPoint, lla, sourceFrame);
 }
 
 function getMapOriginAtClick(event) {
@@ -1322,14 +1384,22 @@ async function stopSelectedNavigation() {
 	}
 }
 
-function getGotoPose(configuration, mapPoint, stamp) {
+function getGotoPose(configuration, mapPoint, stamp, sourceFrame = tf.fixed_frame) {
 	const configuredFrame = configuration.adapterValues && configuration.adapterValues.tfFrame;
 	const frameId = typeof configuredFrame === "string" && configuredFrame.trim()
-		? configuredFrame.trim() : tf.fixed_frame;
+		? configuredFrame.trim() : sourceFrame;
 	if (!frameId) throw new Error("Select a map view frame for Go To Point.");
 	let position = { x: mapPoint.x, y: mapPoint.y, z: Number.isFinite(mapPoint.z) ? mapPoint.z : 0 };
 	let orientation = { x: 0, y: 0, z: 0, w: 1 };
-	if (frameId !== tf.fixed_frame) {
+	if (frameId !== sourceFrame && sourceFrame !== tf.fixed_frame) {
+		if (tf.findPath(sourceFrame, frameId).includes(null)) {
+			throw new Error(`No transform from ${sourceFrame} to configured frame ${frameId}.`);
+		}
+		const transform = tf.transformPose(sourceFrame, frameId, position, new Quaternion());
+		position = transform.translation;
+		const { x, y, z, w } = transform.rotation;
+		orientation = { x, y, z, w };
+	} else if (frameId !== sourceFrame) {
 		const transform = tf.getAbsoluteTransform({ frame_id: frameId, stamp });
 		if (!transform) {
 			throw new Error(`No transform from ${tf.fixed_frame} to configured frame ${frameId}.`);
@@ -1345,12 +1415,12 @@ function getGotoPose(configuration, mapPoint, stamp) {
 	return guiMessages.createPose({ frameId, stamp, position, orientation });
 }
 
-async function publishGotoPoint(configuration, mapPoint, lla) {
+async function publishGotoPoint(configuration, mapPoint, lla, sourceFrame) {
 	const now = Date.now();
 	let stamp = { sec: Math.floor(now / 1000), nanosec: (now % 1000) * 1e6 };
 	try {
 		if (configuration.endpointType === "action") {
-			let pose = getGotoPose(configuration, mapPoint, stamp);
+			let pose = getGotoPose(configuration, mapPoint, stamp, sourceFrame);
 			const address = configuration.endpoint.action;
 			const vehicleId = vehicleSelectionModule.getSelectedVehicle()?.id ?? null;
 			const state = gotoActions.get(address) ?? { sequence: 0, active: null, replacementPending: false };
@@ -1375,7 +1445,7 @@ async function publishGotoPoint(configuration, mapPoint, lla) {
 				// transform and timestamp when expressing the clicked map point.
 				const refreshedNow = Date.now();
 				stamp = { sec: Math.floor(refreshedNow / 1000), nanosec: (refreshedNow % 1000) * 1e6 };
-				pose = getGotoPose(configuration, mapPoint, stamp);
+				pose = getGotoPose(configuration, mapPoint, stamp, sourceFrame);
 			}
 			// Rapid updates can overlap while cancellation is being sent.
 			// Start only the most recently requested replacement.
@@ -1424,7 +1494,7 @@ async function publishGotoPoint(configuration, mapPoint, lla) {
 				// NavSatFix has its own coordinate frame and does not require a
 				// transform into the pose output frame.
 				pose: getGotoPose(configuration.outputMessageId === "sensor_msgs/msg/NavSatFix"
-					? {} : configuration, mapPoint, stamp),
+					? {} : configuration, mapPoint, stamp, sourceFrame),
 				fix: guiMessages.createNavSatFix({
 					frameId: map_fix.frameId,
 					stamp,
@@ -1540,7 +1610,7 @@ document.addEventListener("pointerdown", dismissChartDetails, true);
 document.addEventListener("keydown", dismissChartDetails);
 
 
-function applyFixedPoint(reportStatus = true) {
+function applyFixedPoint(reportStatus = true, confirmFrame = false) {
 	const input = fixedPointInput.value.trim();
 
 	if(!fixedPointHasValidData(input)){
@@ -1563,8 +1633,12 @@ function applyFixedPoint(reportStatus = true) {
 		status.setError("Manual fix Frame ID must be specified.");
 		return false;
 	}
+	if (!/^[\w.-]+(?:\/[\w.-]+)*$/.test(frameId) || Object.hasOwn(Object.prototype, frameId)) {
+		status.setError("Use letters, numbers, underscores, dots, or hyphens in the Frame ID. Separate nested names with slashes.");
+		return false;
+	}
 
-	if(![lat, lon, alt].every(Number.isFinite)){
+	if (![lat, lon, alt].every(Number.isFinite) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
 		status.setError("Latitude, longitude, and altitude must be valid.");
 		return false;
 	}
@@ -1590,9 +1664,12 @@ function applyFixedPoint(reportStatus = true) {
 		positionCovariance: [0,0,0,0,0,0,0,0,0],
 		positionCovarianceType: 0
 	};
+	// Enabling manual mode can display the default coordinates before the operator presses Set.
+	if (confirmFrame) confirmedManualFrame = manualFrameKey(map_fix);
 	// The tile corner cache is expressed in the datum's ENU frame. Rebuild it
 	// with the new datum before culling or drawing any tiles.
 	updateFixData();
+	void publishManualFrame();
 	window.dispatchEvent(new Event("map_georeference_changed"));
 	saveSettings();
 	if (!refreshMapFixFrame()) {
@@ -1611,7 +1688,7 @@ function applyAndCenterFixedPoint() {
 	closeContextMenu();
 	view.setInputMovementEnabled(true);
 	view.handleDragEnd();
-	if (applyFixedPoint()) {
+	if (applyFixedPoint(true, true)) {
 		centerViewOnFix();
 		settings.flush();
 	}
@@ -1640,7 +1717,7 @@ setMapOriginAction.addEventListener("click", () => {
 	fixedPointInput.value = [latitude, longitude, altitude].join(",");
 	manualFixFrameInput.value = manualFixFrameInput.value.trim() || tf.fixed_frame || "map";
 	setFixSource(true);
-	if (applyFixedPoint()) {
+	if (applyFixedPoint(true, true)) {
 		centerViewOnFix();
 	}
 	settings.flush();
@@ -1657,6 +1734,7 @@ endpointConfigurationEditor = createEndpointConfiguration({
 	endpointType: "topic",
 	configuration: endpointConfiguration,
 	onChange(configuration) {
+		if (!canvas.isConnected) return;
 		endpointConfiguration = configuration;
 		saveSettings();
 		if (!useManualFix) {
@@ -1673,6 +1751,7 @@ gotoTopicEndpointConfigurationEditor = createEndpointConfiguration({
 	configuration: gotoTopicEndpointConfiguration,
 	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
 	onChange(configuration) {
+		if (!canvas.isConnected) return;
 		gotoTopicEndpointConfiguration = configuration;
 		saveSettings();
 		updateGotoPointAvailability();
@@ -1686,6 +1765,7 @@ gotoActionEndpointConfigurationEditor = createEndpointConfiguration({
 	configuration: gotoActionEndpointConfiguration,
 	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
 	onChange(configuration) {
+		if (!canvas.isConnected) return;
 		gotoActionEndpointConfiguration = configuration;
 		saveSettings();
 		updateGotoPointAvailability();
@@ -1704,23 +1784,26 @@ useManualFixBox.addEventListener("change", () => {
 	initialize();
 });
 
-await endpointConfigurationEditor.refresh();
-await gotoTopicEndpointConfigurationEditor.refresh();
-await gotoActionEndpointConfigurationEditor.refresh();
-await syncGotoVehicleSelection(vehicleSelectionModule.getSelectedVehicle());
 updateGotoEndpointConfigurationVisibility();
 updateFixSourceVisibility();
 georeferenceModule.registerMapGeoreference("{uniqueID}", () => {
 	if (!canvas.isConnected || !map_fix || !enu_origin || parseFloat(opacitySlider.value) === 0) return null;
 	const frame = getMapFixTransform(map_fix);
-	return frame && { origin: enu_origin, plane: georeferenceModule.horizontalPlane(frame, ignoreRotationCheckbox.checked) };
+	const useLocalFrame = useManualFix && (frame?.localOnly || !tf.frame_list.has(map_fix.frameId));
+	return frame && {
+		origin: enu_origin,
+		plane: georeferenceModule.horizontalPlane(frame, ignoreRotationCheckbox.checked),
+		localFrameId: useLocalFrame ? map_fix.frameId : undefined,
+	};
 });
+window.addEventListener("rosbridge_change", publishManualFrame);
 window.addEventListener("remove_widget", function removeGeoreference(event) {
 	if (event.uniqueID !== "{uniqueID}") return;
 	closeContextMenu();
 	closeChartDetails();
 	unbindMapContext();
 	updateTileRequests(new Map());
+	window.removeEventListener("rosbridge_change", publishManualFrame);
 	document.removeEventListener("pointerdown", dismissContextMenu, true);
 	document.removeEventListener("keydown", dismissContextMenu);
 	document.removeEventListener("pointerdown", dismissChartDetails, true);
@@ -1728,9 +1811,6 @@ window.addEventListener("remove_widget", function removeGeoreference(event) {
 	georeferenceModule.unregisterMapGeoreference("{uniqueID}");
 	window.removeEventListener("remove_widget", removeGeoreference);
 });
-initialize();
-
-
 function resizeScreen(){
 	canvas.height = window.innerHeight;
 	canvas.width = window.innerWidth;
@@ -1787,5 +1867,19 @@ document.getElementById("{uniqueID}_import_DB").addEventListener("click", (event
 
 
 resizeScreen();
+if (useManualFix) initialize();
+
+// Endpoint discovery waits for rosbridge. The manual map can start independently.
+void endpointConfigurationEditor.refresh().catch(error => {
+	console.error("Could not refresh the NavSatFix endpoint:", error);
+});
+void Promise.all([
+	gotoTopicEndpointConfigurationEditor.refresh(),
+	gotoActionEndpointConfigurationEditor.refresh(),
+]).then(() => {
+	if (canvas.isConnected) return syncGotoVehicleSelection(vehicleSelectionModule.getSelectedVehicle());
+}).catch(error => {
+	console.error("Could not refresh the Go To Point endpoints:", error);
+});
 
 console.log("Satelite Widget Loaded {uniqueID}")
