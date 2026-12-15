@@ -15,7 +15,19 @@
 }
 
 #operator-header > strong { grid-column: 2; text-align: center; }
-#operator-options-button { grid-column: 3; }
+#operator-header-actions {
+	grid-column: 3;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: .4rem;
+}
+
+@media (max-width: 32rem) {
+	#operator-header > strong { grid-area: 1 / 1 / 2 / -1; }
+	#operator-mission-controls { grid-area: 2 / 1; }
+	#operator-header-actions { grid-area: 2 / 2 / 3 / -1; }
+}
 
 #operator-header button { margin: 0; min-height: 36px; }
 #operator-mission-controls { position: relative; }
@@ -53,8 +65,15 @@
 #operator-map-visibility label { overflow-wrap: anywhere; }
 .operator-layer-toggle { display: flex; align-items: center; gap: .5rem; min-height: 34px; }
 #operator-target-radius { width: 5rem; }
-#operator-page-status { grid-column: 1 / -1; margin: 0; }
+#operator-page-status,
+#operator-fullscreen-status { grid-column: 1 / -1; margin: 0; }
 #operator-page-status:empty { display: none; }
+
+.operator-shell #view_container {
+	touch-action: none;
+	overscroll-behavior: none;
+	-webkit-touch-callout: none;
+}
 
 .operator-shell #icon_bar {
 	top: var(--operator-header-height);
@@ -75,8 +94,6 @@
 .operator-shell #modal_container > :not([data-widget-type="robotmodel"], [data-widget-type="waypoints"], [data-widget-type="survey"]),
 .operator-shell #modal_container [data-widget-type="robotmodel"] :is([role="tablist"], [id$="_setup_panel"]),
 .operator-shell [id$="_set_map_origin_action"],
-.operator-shell [id$="_goto_point_action"],
-.operator-shell [id$="_stop_goto_point_action"],
 .operator-shell [hidden] { display: none !important; }
 
 .operator-mission-options { display: grid; gap: .55rem; margin-block: .8rem; }

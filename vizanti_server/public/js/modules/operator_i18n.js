@@ -2,6 +2,8 @@ const messages = {
 	en: {
 		operatorTitle: "Vizanti Operator", settingsFile: "Settings file", language: "Language", vehicle: "Vehicle",
 		addMission: "Add mission", options: "Options", missionName: "Mission name", targetRadius: "Target stand-off (m)",
+		enterFullscreen: "Full Screen", exitFullscreen: "Exit Full Screen", fullscreenFailed: "Could not change full screen mode.",
+		goToPoint: "Go To Point",
 		mapVisibility: "Map visibility", mapLayers: "Map layers", vehicles: "Vehicles", missions: "Missions",
 		satelite: "Chart", map: "Occupancy map", grid: "Map grid", gridcells: "Grid cells", ais: "AIS vessels", path: "Path",
 		chartLayers: "Chart overlays", chartBackground: "Background", satelliteImagery: "Satellite imagery", noBackground: "None",
@@ -56,6 +58,8 @@ const messages = {
 	hr: {
 		operatorTitle: "Vizanti za operatere", settingsFile: "Datoteka postavki", language: "Jezik", vehicle: "Vozilo",
 		addMission: "Dodaj misiju", options: "Opcije", missionName: "Naziv misije", targetRadius: "Odmak od cilja (m)",
+		enterFullscreen: "Cijeli zaslon", exitFullscreen: "Izađi iz cijelog zaslona", fullscreenFailed: "Promjena prikaza preko cijelog zaslona nije uspjela.",
+		goToPoint: "Idi do točke",
 		mapVisibility: "Vidljivost na karti", mapLayers: "Slojevi karte", vehicles: "Vozila", missions: "Misije",
 		satelite: "Pomorska karta", map: "Karta zauzetosti", grid: "Mreža karte", gridcells: "Ćelije mreže", ais: "AIS plovila", path: "Putanja",
 		chartLayers: "Slojevi pomorske karte", chartBackground: "Podloga", satelliteImagery: "Satelitske snimke", noBackground: "Bez podloge",

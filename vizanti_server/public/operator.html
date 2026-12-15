@@ -5,6 +5,7 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 	<title>Vizanti Operator</title>
 	<link rel="icon" href="{{ url_for('serve_static', path='assets/icon/32.png') }}">
+	<link rel="manifest" href="{{ url_for('serve_static', path='operator.webmanifest') }}">
 	<link rel="stylesheet" href="{{ url_for('serve_static', path='css/style.css') }}">
 	<link rel="stylesheet" href="{{ url_for('serve_static', path='css/widgets.css') }}">
 	<link rel="stylesheet" href="{{ url_for('serve_static', path='css/operator.css') }}">
@@ -19,7 +20,11 @@
 			</div>
 		</div>
 		<strong data-i18n="operatorTitle">Vizanti Operator</strong>
-		<button id="operator-options-button" type="button" data-i18n="options" aria-haspopup="dialog" aria-controls="operator-options"></button>
+		<div id="operator-header-actions">
+			<button id="operator-fullscreen-toggle" type="button" hidden></button>
+			<button id="operator-options-button" type="button" data-i18n="options" aria-haspopup="dialog" aria-controls="operator-options"></button>
+		</div>
+		<p id="operator-fullscreen-status" role="status" hidden></p>
 		<p id="operator-page-status" role="status"></p>
 	</header>
 

@@ -1,4 +1,5 @@
 import { settings } from './persistent.js';
+import { holdSlop } from './input_gestures.js';
 
 function clamp(val, from, to){
     if(val > to)
@@ -186,6 +187,7 @@ export class View {
 			y: clientY,
 			ref_center_x: this.center.x,
 			ref_center_y: this.center.y,
+			moved: false,
 		};
 	}
 	
@@ -206,6 +208,8 @@ export class View {
 			x: this.drag_start.x - clientX,
 			y: this.drag_start.y - clientY,
 		};
+		if (event.touches && !this.drag_start.moved && Math.hypot(delta.x, delta.y) <= holdSlop) return;
+		this.drag_start.moved = true;
 	
 		this.center = {
 			x: this.drag_start.ref_center_x + delta.x / this.scale,
@@ -272,7 +276,8 @@ export class View {
 		view.addEventListener('mouseup', this.handleDragEnd.bind(this));
 		
 		view.addEventListener('touchstart', (event) => {
-			event.preventDefault()
+			if (event.target.closest(".inputelement")) return;
+			event.preventDefault();
 			if (event.touches.length === 2) {
 				if (!this.touch1 || !this.touch2) {
 					this.touch1 = {
@@ -292,7 +297,7 @@ export class View {
 				this.touch2 = null;
 				this.handleDragStart(event);
 			}
-		}, { passive: false });
+		}, { capture: true, passive: false });
 
 		view.addEventListener('touchmove', (event) => {
 			event.preventDefault();
@@ -303,17 +308,14 @@ export class View {
 			}
 		}, { passive: false });
 
-		view.addEventListener('touchend', (event) => {
+		const endDrag = () => {
 			this.touch1 = null;
 			this.touch2 = null;
-			this.handleDragEnd(event);
-		});
-
-		view.addEventListener("mouseleave", (event) => {
-			this.touch1 = null;
-			this.touch2 = null;
-			this.handleDragEnd(event);
-		});
+			this.handleDragEnd();
+		};
+		view.addEventListener('touchend', endDrag);
+		view.addEventListener('touchcancel', endDrag);
+		view.addEventListener('mouseleave', endDrag);
 
 		view.addEventListener('wheel', (event) => {
 			event.preventDefault();

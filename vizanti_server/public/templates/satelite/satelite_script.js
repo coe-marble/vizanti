@@ -1557,15 +1557,23 @@ function initialize(){
 }
 
 
-const unbindMapContext = window.vizantiOperator ? () => {} : bindMapContextAction(canvas, event => {
+const unbindMapContext = bindMapContextAction(canvas, event => {
+	if (operator && !view.input_movement && previousMapMovement === undefined) return;
 	closeChartDetails();
 	gotoClickPosition = { x: event.clientX, y: event.clientY };
 	updateGotoPointAvailability();
 	updateStopGotoPointAvailability();
-	clickedMapOrigin = getMapOriginAtClick(event);
-	setMapOriginAction.classList.toggle("menu-item-disabled", !clickedMapOrigin);
-	setMapOriginAction.setAttribute("aria-disabled", String(!clickedMapOrigin));
-	setMapOriginAction.title = clickedMapOrigin ? "" : "A map fix and transform are required";
+	if (operator) {
+		const label = operator.t("goToPoint");
+		contextMenu.setAttribute("aria-label", label);
+		gotoPointAction.textContent = label;
+		stopGotoPointAction.textContent = operator.t("stop");
+	} else {
+		clickedMapOrigin = getMapOriginAtClick(event);
+		setMapOriginAction.classList.toggle("menu-item-disabled", !clickedMapOrigin);
+		setMapOriginAction.setAttribute("aria-disabled", String(!clickedMapOrigin));
+		setMapOriginAction.title = clickedMapOrigin ? "" : "A map fix and transform are required";
+	}
 	let w = mapPointer.style.width.replace("px", "");
 	let h = mapPointer.style.height.replace("px", "");
 	mapPointer.style.left = `${event.pageX-w/2}px`;
@@ -1579,8 +1587,8 @@ const unbindMapContext = window.vizantiOperator ? () => {} : bindMapContextActio
 	previousMapMovement ??= view.input_movement;
 	view.handleDragEnd();
 	view.setInputMovementEnabled(false);
-	contextMenu.focus({ preventScroll: true });
-});
+	if (event.pointerType !== "touch") contextMenu.focus({ preventScroll: true });
+}, () => operator?.isLayerVisible("{uniqueID}") !== false);
 
 
 function dismissContextMenu(event) {
@@ -1815,6 +1823,7 @@ window.addEventListener("rosbridge_change", publishManualFrame);
 window.addEventListener("vehicle_stop_requested", cancelPendingVehicleGoto);
 function applyOperatorLayerVisibility(event) {
 	if (event.detail.id !== "{uniqueID}") return;
+	closeContextMenu();
 	closeChartDetails();
 	scheduleDraw();
 }

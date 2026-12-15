@@ -1,6 +1,7 @@
 import { defaultMissionName, operatorLocale, operatorText, setOperatorLocale, translateOperatorContent } from "./modules/operator_i18n.js";
 import { createOperatorVisibility } from "./modules/operator_visibility.js";
 import { createOperatorWorkspace } from "./modules/operator_workspace.js";
+import { initializeFullscreenControl } from "./modules/toolbar_controls.js";
 
 const pageStatus = document.getElementById("operator-page-status");
 let pageStatusKey = "loading";
@@ -19,6 +20,12 @@ setOperatorLocale(operatorLocale());
 
 const options = document.getElementById("operator-options");
 document.getElementById("operator-options-button").addEventListener("click", () => options.showModal());
+const updateFullscreen = initializeFullscreenControl(
+	document.getElementById("operator-fullscreen-toggle"),
+	document.getElementById("operator-fullscreen-status"),
+	operatorText,
+);
+window.addEventListener("operator_language_changed", updateFullscreen);
 
 const missionMenu = document.getElementById("operator-mission-menu");
 const missionButton = document.getElementById("operator-add-mission");

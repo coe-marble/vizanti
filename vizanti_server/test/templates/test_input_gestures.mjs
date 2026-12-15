@@ -17,6 +17,7 @@ function createGestureHarness() {
 	};
 	const context = vm.createContext({
 		document: { addEventListener: (type, handler) => listeners.set(type, handler) },
+		window: { addEventListener: (type, handler) => listeners.set(type, handler) },
 		setTimeout(callback, delay) {
 			timers.set(++timerId, { callback, delay });
 			return timerId;
@@ -105,5 +106,46 @@ describe("shared widget gestures", () => {
 		dispatch("pointerdown", { target: map, pointerType: "touch", clientX: 80 });
 		elapsed(500);
 		assert.deepEqual(calls, [[40, 10], [60, 10]]);
+	});
+
+	it("uses an early native touch context menu after the browser cancels the pointer", () => {
+		const { dispatch, elapsed, calls } = createGestureHarness();
+		let nativeMenuPrevented = false;
+		dispatch("pointerdown", { pointerType: "touch" });
+		dispatch("pointercancel", { pointerType: "touch", timeStamp: 450 });
+		dispatch("contextmenu", {
+			pointerType: "touch", timeStamp: 451,
+			preventDefault() { nativeMenuPrevented = true; },
+		});
+		elapsed(500);
+		assert.equal(nativeMenuPrevented, true);
+		assert.deepEqual(calls, ["context"]);
+	});
+
+	it("keeps a touch drag from opening either context menu", () => {
+		const { dispatch, elapsed, calls } = createGestureHarness();
+		let nativeMenuPrevented = false;
+		dispatch("pointerdown", { pointerType: "touch" });
+		dispatch("pointermove", { pointerType: "touch", clientX: 35 });
+		dispatch("contextmenu", {
+			pointerType: "touch",
+			preventDefault() { nativeMenuPrevented = true; },
+		});
+		elapsed(500);
+		assert.equal(nativeMenuPrevented, true);
+		assert.deepEqual(calls, []);
+	});
+
+	it("suppresses a retargeted native menu after the touch menu has opened", () => {
+		const { dispatch, elapsed, calls } = createGestureHarness();
+		let nativeMenuPrevented = false;
+		dispatch("pointerdown", { pointerType: "touch" });
+		elapsed(500);
+		dispatch("contextmenu", {
+			target: {}, pointerType: "mouse",
+			preventDefault() { nativeMenuPrevented = true; },
+		});
+		assert.equal(nativeMenuPrevented, true);
+		assert.deepEqual(calls, ["context"]);
 	});
 });

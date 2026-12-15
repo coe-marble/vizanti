@@ -1,3 +1,45 @@
+const fullscreenLabels = {
+	enterFullscreen: "Full Screen",
+	exitFullscreen: "Exit Full Screen",
+	fullscreenFailed: "Could not change full screen mode.",
+};
+
+export function initializeFullscreenControl(button, status, translate = key => fullscreenLabels[key]) {
+	const fullscreenDisplay = window.matchMedia("(display-mode: fullscreen)");
+	const fullscreenSupported = document.fullscreenEnabled;
+
+	function update() {
+		const elementFullscreen = Boolean(document.fullscreenElement);
+		// An installed app can already fill the display without a fullscreen element.
+		button.hidden = !fullscreenSupported || (fullscreenDisplay.matches && !elementFullscreen);
+		button.textContent = translate(elementFullscreen ? "exitFullscreen" : "enterFullscreen");
+		if (!status.hidden) status.textContent = translate("fullscreenFailed");
+	}
+
+	if (fullscreenSupported) {
+		button.addEventListener("click", async () => {
+			try {
+				if (document.fullscreenElement) {
+					await document.exitFullscreen();
+				} else {
+					await document.documentElement.requestFullscreen({ navigationUI: "hide" });
+				}
+			} catch {
+				status.hidden = false;
+				update();
+			}
+		});
+		document.addEventListener("fullscreenchange", () => {
+			status.hidden = true;
+			status.textContent = "";
+			update();
+		});
+		fullscreenDisplay.addEventListener?.("change", update);
+	}
+	update();
+	return update;
+}
+
 export function initializeToolbarControls() {
 	const toolbar = document.getElementById("icon_bar");
 	const controls = document.getElementById("icon_bar_controls") ?? document.createElement("div");
@@ -41,27 +83,7 @@ export function initializeToolbarControls() {
 		localStorage.setItem("iconBarHidden", String(hidden));
 	});
 
-	fullscreenToggle.hidden = !document.fullscreenEnabled;
-	function updateFullscreenControl() {
-		fullscreenToggle.textContent = document.fullscreenElement ? "Exit Full Screen" : "Full Screen";
-		fullscreenStatus.hidden = true;
-	}
-
-	fullscreenToggle.addEventListener("click", async () => {
-		try {
-			if (document.fullscreenElement) {
-				await document.exitFullscreen();
-			} else {
-				await document.documentElement.requestFullscreen({ navigationUI: "hide" });
-			}
-		} catch {
-			fullscreenStatus.hidden = false;
-			fullscreenStatus.textContent = "Could not change full screen mode.";
-		}
-	});
-
-	document.addEventListener("fullscreenchange", updateFullscreenControl);
-	updateFullscreenControl();
+	initializeFullscreenControl(fullscreenToggle, fullscreenStatus);
 
 	const sizeObserver = new ResizeObserver(updateToolbarHeight);
 	sizeObserver.observe(toolbar);

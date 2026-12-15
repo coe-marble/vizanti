@@ -4,11 +4,13 @@ const mapTapActions = new WeakMap();
 const doubleActions = new WeakMap();
 export const toolbarIcon = "#icon_bar .icon, .folder_icon_container .icon";
 const holdDelay = 500;
-const holdSlop = 10;
+export const holdSlop = 10;
 const defaultClickDelay = 250;
 export const clickDelayRange = Object.freeze({ min: 100, max: 1000 });
 let clickDelay = defaultClickDelay;
 let press;
+let interruptedHold;
+let handledTouchContext = false;
 let pendingClick;
 let suppressClick = false;
 let pointerType;
@@ -27,20 +29,19 @@ export function bindContextAction(element, action, matches = () => true) {
 	contextActions.set(element, { action, matches });
 }
 
-export function bindMapContextAction(canvas, action) {
+export function bindMapContextAction(canvas, action, isActive = () => true) {
 	const map = canvas.closest("#view_container");
 	let layers = mapContextLayers.get(map);
 	if (!layers) {
 		layers = new Map();
 		mapContextLayers.set(map, layers);
 		// The background may receive the gesture instead of the satellite canvas.
-		bindContextAction(map, event => {
-			const active = [...layers].findLast(([layer]) => layer.isConnected);
-			active?.[1](event);
-		}, target => layers.size > 0 && (target === map || target.matches?.("canvas")));
+		const activeLayer = () => [...layers].findLast(([layer, binding]) => layer.isConnected && binding.isActive());
+		bindContextAction(map, event => activeLayer()?.[1].action(event),
+			target => (target === map || target.matches?.("canvas")) && Boolean(activeLayer()));
 	}
-	layers.set(canvas, action);
-	bindContextAction(canvas, action);
+	layers.set(canvas, { action, isActive });
+	bindContextAction(canvas, action, isActive);
 	return () => {
 		layers.delete(canvas);
 		contextActions.delete(canvas);
@@ -110,9 +111,20 @@ function cancelHold() {
 	press = null;
 }
 
+function openHeldContext({ context, event }) {
+	cancelHold();
+	interruptedHold = undefined;
+	if (!context.element.isConnected) return;
+	handledTouchContext = true;
+	suppressClick = true;
+	context.action(event);
+}
+
 if (typeof document !== "undefined") {
 	document.addEventListener("pointerdown", event => {
 		cancelHold();
+		interruptedHold = undefined;
+		handledTouchContext = false;
 		if (!event.isPrimary) return;
 		pointerType = event.pointerType;
 		suppressClick = false;
@@ -122,15 +134,11 @@ if (typeof document !== "undefined") {
 		const map = event.target.closest?.("#view_container");
 		const mapTap = map && mapTapActions.get(map);
 		if (!touch && !doubleAction && !mapTap) return;
-		const target = touch ? contextTarget(event.target) : null;
-		press = { id: event.pointerId, x: event.clientX, y: event.clientY, touch, doubleAction, mapTap };
-		if (target) {
-			press.timer = setTimeout(() => {
-				cancelHold();
-				if (!target.element.isConnected) return;
-				suppressClick = true;
-				target.action(event);
-			}, holdDelay);
+		const context = touch ? contextTarget(event.target) : null;
+		press = { id: event.pointerId, x: event.clientX, y: event.clientY, touch, doubleAction, mapTap, context, event };
+		if (context) {
+			const held = press;
+			press.timer = setTimeout(() => openHeldContext(held), holdDelay);
 		}
 	}, true);
 
@@ -155,17 +163,29 @@ if (typeof document !== "undefined") {
 	}, true);
 
 	document.addEventListener("pointercancel", event => {
-		if (event.pointerId === press?.id) cancelHold();
+		if (event.pointerId !== press?.id) return;
+		// Some browsers cancel the pointer before reporting a touch context menu.
+		if (press.context) interruptedHold = { press, timeStamp: event.timeStamp };
+		cancelHold();
 	}, true);
 
-	document.addEventListener("contextmenu", event => {
-		const target = contextTarget(event.target);
-		if (!target) return;
+	window.addEventListener("contextmenu", event => {
+		// Native events can be retargeted after the app menu opens under the finger.
+		if (handledTouchContext) {
+			event.preventDefault();
+			event.stopPropagation();
+			return;
+		}
+		const touch = isTouchInput(event);
+		const recentInterruption = interruptedHold && event.timeStamp - interruptedHold.timeStamp <= holdDelay;
+		const held = touch ? (press ?? (recentInterruption ? interruptedHold.press : null)) : null;
+		const target = held?.context ?? contextTarget(event.target);
+		if (!target && !(touch && suppressClick)) return;
 		event.preventDefault();
 		event.stopPropagation();
-		// The touch timer owns the gesture, including browsers that also emit contextmenu.
-		if (!isTouchInput(event)) target.action(event);
-	}, true);
+		if (!touch) target.action(event);
+		else if (held?.context) openHeldContext(held);
+	}, { capture: true, passive: false });
 
 	document.addEventListener("click", event => {
 		if (!event.isTrusted || event.detail === 0) return;
