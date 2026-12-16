@@ -3,7 +3,8 @@
     { "type": "satelite", "id": "jetski_chart" },
     { "type": "grid", "id": "grid_default" },
     { "type": "robotmodel", "id": "jetski" },
-    { "type": "path", "id": "jetski_plan" }
+    { "type": "path", "id": "jetski_plan" },
+    { "type": "ais", "id": "jetski_ais" }
   ],
   "jetski_chart": {
     "server_url": "https://t1.openseamap.org/seamark/{z}/{x}/{y}.png",
@@ -49,6 +50,17 @@
         "endpointMode": "manual",
         "manualEndpointId": "/jetski/plan",
         "outputMessageId": "nav_msgs/msg/Path"
+      }
+    }
+  },
+  "jetski_ais": {
+    "endpoint_configuration": {
+      "mode": "manual",
+      "manualAdapterConfiguration": { "adapterId": "ros2", "values": { "namespace": "jetski" } },
+      "endpointConfiguration": {
+        "endpointMode": "manual",
+        "manualEndpointId": "/jetski/ais/position_report",
+        "outputMessageId": "marble_ros2_interfaces/msg/AISPositionReport"
       }
     }
   },

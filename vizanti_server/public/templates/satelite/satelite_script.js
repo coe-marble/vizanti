@@ -1036,6 +1036,10 @@ const COVARIANCE_TYPE = {
 //Topic
 function connect(){
 	if (useManualFix) return;
+	if (mapSubscription !== undefined) {
+		mapSubscription.unsubscribe();
+		mapSubscription = undefined;
+	}
 	const configuration = endpointConfigurationEditor
 		? endpointConfigurationEditor.activeConfiguration : null;
 	if (!configuration) {
@@ -1043,10 +1047,6 @@ function connect(){
 			status.setError("No NavSatFix endpoint configured.");
 		}
 		return;
-	}
-
-	if (mapSubscription !== undefined) {
-		mapSubscription.unsubscribe();
 	}
 
 	tf = endpointService.getTf(configuration.adapterId);
@@ -1756,6 +1756,7 @@ endpointConfigurationEditor = createEndpointConfiguration({
 	guiMessageType: navSatFixMessageType,
 	endpointType: "topic",
 	configuration: endpointConfiguration,
+	getRobotModels: vehicleSelectionModule.getRegisteredVehicles,
 	onChange(configuration) {
 		if (!canvas.isConnected) return;
 		endpointConfiguration = configuration;

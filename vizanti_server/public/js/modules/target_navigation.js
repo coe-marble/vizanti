@@ -2,7 +2,7 @@ import { endpointService } from "./endpoint_service.js";
 import { getRegisteredVehicles, getSelectedVehicle } from "./vehicle_selection.js";
 import { recordVehicleActivity } from "./vehicle_activity.js";
 
-const actionType = "marble_ros2_interfaces/action/NavigateToTarget";
+const actionType = "rpp_ros_interfaces/action/NavigateToTarget";
 const activeActions = new Map();
 const operator = window.vizantiOperator;
 let dialog;
